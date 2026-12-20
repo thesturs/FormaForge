@@ -1,0 +1,6 @@
+{
+  "name": "FormaForge — WordPress Forms Plugin & Migration Studio",
+  "description": "Complete WordPress form builder, Gravity Forms, WPForms, and Forminator migration studio, live simulator, entry ledger, and installable WordPress 6.8+ plugin packager.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
