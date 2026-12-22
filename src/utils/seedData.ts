@@ -1,7 +1,7 @@
 import type { FormEntry, PluginBundleConfig, WordPressForm } from '../types/forms';
 
-export const APP_VERSION = '1.6.0';
-export const WP_PLUGIN_VERSION = '1.6.0';
+export const APP_VERSION = '1.9.0';
+export const WP_PLUGIN_VERSION = '1.9.0';
 export const WP_TESTED_UP_TO = '6.8';
 export const WP_REQUIRES_PHP = '8.0';
 
@@ -296,6 +296,40 @@ export const SEED_FORMS: WordPressForm[] = [
         width: 'half',
       },
       {
+        id: 'ev_attendees',
+        type: 'repeater',
+        label: 'Team Attendee Roster',
+        description: 'Add each attendee joining your workshop reservation.',
+        required: true,
+        width: 'full',
+        repeaterMinRows: 1,
+        repeaterMaxRows: 10,
+        repeaterAddLabel: 'Add Attendee',
+        repeaterFields: [
+          {
+            id: 'att_name',
+            label: 'Full Name',
+            type: 'text',
+            placeholder: 'Alex Rivera',
+            required: true,
+          },
+          {
+            id: 'att_email',
+            label: 'Email',
+            type: 'email',
+            placeholder: 'alex@studio.dev',
+            required: true,
+          },
+          {
+            id: 'att_diet',
+            label: 'Dietary Preference',
+            type: 'select',
+            required: false,
+            choices: ['Standard', 'Vegetarian', 'Vegan', 'Gluten-Free'],
+          },
+        ],
+      },
+      {
         id: 'ev_total',
         type: 'calculation',
         label: 'Registration Total',
@@ -524,6 +558,18 @@ export const SEED_ENTRIES: FormEntry[] = [
       ev_email: 'devon@brightleaf.co',
       ev_track: 'headless',
       ev_qty: '2',
+      ev_attendees: [
+        {
+          att_name: 'Devon Alvarez',
+          att_email: 'devon@brightleaf.co',
+          att_diet: 'Standard',
+        },
+        {
+          att_name: 'Nadia Okafor',
+          att_email: 'nadia@brightleaf.co',
+          att_diet: 'Vegetarian',
+        },
+      ],
     },
   },
   {

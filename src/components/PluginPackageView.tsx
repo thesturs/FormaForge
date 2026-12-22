@@ -1,6 +1,16 @@
 import { useMemo, useState } from 'react';
-import { Check, Copy, Download, FileCode2, Mail, ShieldCheck } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  FileCode2,
+  LayoutGrid,
+  Mail,
+  ShieldCheck,
+} from 'lucide-react';
 import type {
+  FormEntry,
   GlobalMailerConfig,
   GlobalRecaptchaConfig,
   MailCredentialMode,
@@ -21,21 +31,27 @@ import {
   generateWordPressPluginFiles,
 } from '../utils/wpPluginGenerator';
 import { triggerFileDownload } from '../utils/storage';
+import { WpAdminPreview, WpParityMatrix } from './WpAdminPreview';
 
 interface PluginPackageViewProps {
   config: PluginBundleConfig;
   forms: WordPressForm[];
+  entries: FormEntry[];
   onUpdateConfig: (next: PluginBundleConfig) => void;
 }
 
 export function PluginPackageView({
   config,
   forms,
+  entries,
   onUpdateConfig,
 }: PluginPackageViewProps) {
   const files = useMemo(
     () => generateWordPressPluginFiles(config, forms),
     [config, forms]
+  );
+  const [bundleTab, setBundleTab] = useState<'preview' | 'parity' | 'source'>(
+    'preview'
   );
   const [selectedPath, setSelectedPath] = useState<string>(
     files[0]?.path ?? 'formaforge/formaforge.php'
@@ -150,7 +166,7 @@ export function PluginPackageView({
               Installable WordPress Plugin Packager
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              Generates a complete, standards-compliant WordPress {config.testedUpTo} plugin ZIP with custom database tables, shortcode renderer, Block API v3 Gutenberg block, REST API, and PHP importers for Gravity Forms, WPForms, and Forminator.
+              Generates a complete, zero-build WordPress {config.testedUpTo} plugin ZIP containing the full interactive wp-admin Form Builder, all 21 field types, Entries Ledger, Gravity Forms/WPForms/Forminator importers, reCAPTCHA &amp; Mailgun/SMTP settings, Gutenberg Block API v3, and authenticated REST API.
             </p>
             <p className="mt-2 text-xs text-slate-500 tabular-nums">
               Plugin v{config.pluginVersion} · Tested up to WordPress {config.testedUpTo} · Requires PHP {config.requiresPhp}+ · {files.length} generated files
@@ -737,70 +753,129 @@ export function PluginPackageView({
         </div>
       </section>
 
-      {/* File Tree + PHP Source Inspector */}
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="rounded-lg border border-slate-200 bg-white p-4 lg:col-span-4">
-          <h3 className="font-display text-sm font-semibold text-slate-900">
-            Generated Plugin Architecture
-          </h3>
-          <ul className="mt-3 space-y-1">
-            {files.map((file) => {
-              const isSelected = activeFile?.path === file.path;
-              return (
-                <li key={file.path}>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPath(file.path)}
-                    className={`flex min-h-[38px] w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-mono text-xs transition-colors ${
-                      isSelected
-                        ? 'bg-blue-50 font-semibold text-blue-700'
-                        : 'text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <FileCode2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{file.path}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+      {/* WordPress Admin Preview, Parity Check & Plugin Source Switcher */}
+      <div className="space-y-4">
+        <div
+          role="tablist"
+          aria-label="WordPress plugin inspection views"
+          className="inline-flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-slate-100 p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={bundleTab === 'preview'}
+            onClick={() => setBundleTab('preview')}
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              bundleTab === 'preview'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>WP-Admin Live Preview</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={bundleTab === 'parity'}
+            onClick={() => setBundleTab('parity')}
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              bundleTab === 'parity'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Studio vs. WP Parity Check</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={bundleTab === 'source'}
+            onClick={() => setBundleTab('source')}
+            className={`inline-flex min-h-[38px] items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
+              bundleTab === 'source'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Plugin Source Code ({files.length} files)</span>
+          </button>
         </div>
 
-        {activeFile && (
-          <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-900 text-slate-100 lg:col-span-8">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
-              <div>
-                <p className="font-mono text-xs font-semibold text-white">
-                  {activeFile.path}
-                </p>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  {activeFile.description}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleCopyFile}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 whitespace-nowrap"
-              >
-                {copiedCode ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-emerald-400" />
-                    <span>Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" />
-                    <span>Copy Source</span>
-                  </>
-                )}
-              </button>
-            </div>
-            <pre className="max-h-[480px] overflow-auto p-4 font-mono text-xs leading-relaxed text-slate-200">
-              <code>{activeFile.content}</code>
-            </pre>
-          </div>
+        {bundleTab === 'preview' && (
+          <WpAdminPreview config={config} forms={forms} entries={entries} />
         )}
-      </section>
+
+        {bundleTab === 'parity' && <WpParityMatrix config={config} />}
+
+        {bundleTab === 'source' && (
+          <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <div className="rounded-lg border border-slate-200 bg-white p-4 lg:col-span-4">
+              <h3 className="font-display text-sm font-semibold text-slate-900">
+                Generated Plugin Architecture
+              </h3>
+              <ul className="mt-3 space-y-1">
+                {files.map((file) => {
+                  const isSelected = activeFile?.path === file.path;
+                  return (
+                    <li key={file.path}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPath(file.path)}
+                        className={`flex min-h-[38px] w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-mono text-xs transition-colors ${
+                          isSelected
+                            ? 'bg-blue-50 font-semibold text-blue-700'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <FileCode2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{file.path}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+
+            {activeFile && (
+              <div className="overflow-hidden rounded-lg border border-slate-200 bg-slate-900 text-slate-100 lg:col-span-8">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+                  <div>
+                    <p className="font-mono text-xs font-semibold text-white">
+                      {activeFile.path}
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      {activeFile.description}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyFile}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 whitespace-nowrap"
+                  >
+                    {copiedCode ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>Copy Source</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <pre className="max-h-[480px] overflow-auto p-4 font-mono text-xs leading-relaxed text-slate-200">
+                  <code>{activeFile.content}</code>
+                </pre>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
     </div>
   );
 }

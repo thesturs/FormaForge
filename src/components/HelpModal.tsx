@@ -92,7 +92,7 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
               </h3>
               <ol className="list-decimal space-y-2 pl-5">
                 <li>
-                  Open the <strong>WP Plugin Bundle</strong> tab, review your plugin slug, global Google reCAPTCHA defaults, and global Mailgun/SMTP delivery settings, then click <strong>Download Plugin (.zip)</strong>.
+                  Open the <strong>WP Plugin Bundle</strong> tab, preview the native WordPress screens in <strong>WP-Admin Live Preview</strong>, review your plugin slug, global Google reCAPTCHA defaults, and global Mailgun/SMTP delivery settings, then click <strong>Download Plugin (.zip)</strong>.
                 </li>
                 <li>
                   In your WordPress dashboard, navigate to <strong>Plugins &rarr; Add New &rarr; Upload Plugin</strong> and upload <code className="font-mono text-xs">formaforge-{WP_PLUGIN_VERSION}.zip</code>.
@@ -101,10 +101,10 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
                   Activate the plugin. On activation, <code className="font-mono text-xs">FF_Activator::activate()</code> provisions the custom <code className="font-mono text-xs">wp_formaforge_forms</code>, <code className="font-mono text-xs">wp_formaforge_entries</code>, and <code className="font-mono text-xs">wp_formaforge_mail_logs</code> tables, seeds your default anti-spam and mailer configuration, and imports your bundled Studio forms automatically.
                 </li>
                 <li>
-                  Add your live Google reCAPTCHA keys under <strong>FormaForge &rarr; reCAPTCHA</strong> and your Mailgun API Key or SMTP credentials under <strong>FormaForge &rarr; Mail &amp; SMTP</strong> (or via <code className="font-mono text-xs">wp-config.php</code> constants).
+                  Manage everything natively inside <strong>wp-admin</strong> with zero build step across all 6 plugin menus: <strong>All Forms</strong>, <strong>Form Builder</strong> (all 26 field types including dynamic <strong>Repeater</strong> rows, conditional logic, formulas, confirmations, notifications, and webhooks), <strong>Entries</strong> (moderation, structured repeater tables, CSV export, and per-entry mail logs), <strong>Import / Export</strong>, <strong>reCAPTCHA</strong>, and <strong>Mail &amp; SMTP</strong>.
                 </li>
                 <li>
-                  Embed forms on any page or post using <code className="font-mono text-xs">[formaforge id=&quot;101&quot;]</code> or the native Block API v3 <strong>FormaForge Form</strong> Gutenberg block.
+                  Embed forms in the WordPress Block Editor with the upgraded Block API v3 <strong>FormaForge Form</strong> Gutenberg block—featuring live <code className="font-mono text-xs">ServerSideRender</code> preview, 3 theme presets (<em>Default</em>, <em>Card Surface</em>, <em>Minimal Borderless</em>), Accent &amp; Surface color palettes, Corner Radius &amp; Padding sliders, and Wide/Full alignment—or use <code className="font-mono text-xs">[formaforge id=&quot;1&quot;]</code>. Preview block layouts and copy serialized markup directly inside <strong>WP-Admin Live Preview &rarr; Gutenberg Block</strong>.
                 </li>
               </ol>
             </>
@@ -173,13 +173,13 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
               </p>
               <ul className="list-disc space-y-2 pl-5">
                 <li>
-                  <strong>Gravity Forms</strong>: Export via <em>Forms &rarr; Import/Export &rarr; Export Forms (.json)</em>. Preserves field types, column classes (<code className="font-mono text-xs">gf_left_half</code>), <code className="font-mono text-xs">captcha</code> fields (reCAPTCHA v2 Checkbox/Invisible + theme), <code className="font-mono text-xs">conditionalLogic</code>, calculation formulas, confirmations, and notifications.
+                  <strong>Gravity Forms</strong>: Export via <em>Forms &rarr; Import/Export &rarr; Export Forms (.json)</em>. Preserves field types, <code className="font-mono text-xs">list</code> and <code className="font-mono text-xs">repeater</code> fields (auto-converted to FormaForge Repeaters), column classes (<code className="font-mono text-xs">gf_left_half</code>), <code className="font-mono text-xs">captcha</code> fields (reCAPTCHA v2 Checkbox/Invisible + theme), <code className="font-mono text-xs">conditionalLogic</code>, calculation formulas, confirmations, and notifications.
                 </li>
                 <li>
-                  <strong>WPForms</strong>: Export via <em>WPForms &rarr; Tools &rarr; Export (.json)</em>. Preserves payment choices, <code className="font-mono text-xs">conditionals</code>, form-level <code className="font-mono text-xs">settings.recaptcha</code> (v2/v3 + score threshold), GDPR consent fields, smart tags (<code className="font-mono text-xs">{'{field_id="1"}'}</code>), and anti-spam settings.
+                  <strong>WPForms</strong>: Export via <em>WPForms &rarr; Tools &rarr; Export (.json)</em>. Preserves payment choices, <code className="font-mono text-xs">repeater</code> fields, <code className="font-mono text-xs">conditionals</code>, form-level <code className="font-mono text-xs">settings.recaptcha</code> (v2/v3 + score threshold), GDPR consent fields, smart tags (<code className="font-mono text-xs">{'{field_id="1"}'}</code>), and anti-spam settings.
                 </li>
                 <li>
-                  <strong>Forminator</strong>: Export via <em>Forminator &rarr; Forms &rarr; Gear Icon &rarr; Export</em>. Preserves multi-column wrappers, <code className="font-mono text-xs">captcha</code> fields (v2 Checkbox, v2 Invisible, v3 score threshold), calculation fields, conditional <code className="font-mono text-xs">conditions</code>, thank-you behaviors, and email notifications.
+                  <strong>Forminator</strong>: Export via <em>Forminator &rarr; Forms &rarr; Gear Icon &rarr; Export</em>. Preserves multi-column wrappers, repeating <code className="font-mono text-xs">group</code> fields and nested <code className="font-mono text-xs">parent_group</code> children, <code className="font-mono text-xs">captcha</code> fields (v2 Checkbox, v2 Invisible, v3 score threshold), calculation fields, conditional <code className="font-mono text-xs">conditions</code>, thank-you behaviors, and email notifications.
                 </li>
               </ul>
             </>
@@ -194,13 +194,13 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
                 Select any field in the <strong>Form Builder</strong> and open the <strong>Logic</strong> tab to configure Show/Hide rules using <code className="font-mono text-xs">All</code> or <code className="font-mono text-xs">Any</code> matching across 8 comparison operators.
               </p>
               <p>
-                For <strong>Calculated Total</strong> fields, write safe arithmetic expressions referencing field IDs inside braces, for example:
+                For <strong>Calculated Total</strong> fields, write safe arithmetic expressions referencing field IDs inside braces (referencing a <strong>Repeater</strong> field ID automatically evaluates to its number of filled rows), for example:
               </p>
               <pre className="rounded-md bg-slate-900 p-3 font-mono text-xs text-slate-100">
-                {'{f_service} + {f_addons} + ({f_hours} * 150)'}
+                {'{f_service} + {f_addons} + ({f_hours} * 150) + ({ev_attendees} * 75)'}
               </pre>
               <p>
-                Supported confirmation and notification merge tags: <code className="font-mono text-xs">{'{field:id}'}</code>, <code className="font-mono text-xs">{'{form_title}'}</code>, <code className="font-mono text-xs">{'{form_id}'}</code>, <code className="font-mono text-xs">{'{admin_email}'}</code>, <code className="font-mono text-xs">{'{date_mdy}'}</code>, and <code className="font-mono text-xs">{'{all_fields}'}</code>.
+                Supported confirmation and notification merge tags: <code className="font-mono text-xs">{'{field:id}'}</code> (formats Repeater rows as structured <code className="font-mono text-xs">Row 1: ... | Row 2: ...</code> summaries), <code className="font-mono text-xs">{'{form_title}'}</code>, <code className="font-mono text-xs">{'{form_id}'}</code>, <code className="font-mono text-xs">{'{admin_email}'}</code>, <code className="font-mono text-xs">{'{date_mdy}'}</code>, and <code className="font-mono text-xs">{'{all_fields}'}</code>.
               </p>
             </>
           )}
@@ -208,20 +208,26 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
           {tab === 'api' && (
             <>
               <h3 className="font-display text-base font-semibold text-slate-900">
-                Shortcodes, REST Endpoints &amp; Security
+                Shortcodes, Gutenberg Block, REST CRUD &amp; Security
               </h3>
               <ul className="list-disc space-y-2 pl-5">
                 <li>
-                  <strong>Shortcode</strong>: <code className="font-mono text-xs">[formaforge id=&quot;101&quot; title=&quot;true&quot;]</code>
+                  <strong>Shortcode &amp; Gutenberg Block API v3</strong>: Embed via <code className="font-mono text-xs">[formaforge id=&quot;1&quot; title=&quot;true&quot; description=&quot;true&quot; ajax=&quot;true&quot;]</code> or insert the <strong>FormaForge Form</strong> Gutenberg block (<code className="font-mono text-xs">blocks/form-block/block.json</code>, <code className="font-mono text-xs">editor.asset.php</code>, <code className="font-mono text-xs">editor.js</code>, <code className="font-mono text-xs">editor.css</code>, and <code className="font-mono text-xs">render.php</code>). The block renders live via <code className="font-mono text-xs">ServerSideRender</code>, exposes theme/color/radius/padding style controls in the Block Inspector, and applies sanitized CSS variables through <code className="font-mono text-xs">get_block_wrapper_attributes()</code>.
                 </li>
                 <li>
-                  <strong>REST List Forms</strong>: <code className="font-mono text-xs">GET /wp-json/formaforge/v1/forms</code> (requires <code className="font-mono text-xs">manage_options</code>)
+                  <strong>Forms CRUD (Admin)</strong>: <code className="font-mono text-xs">GET/POST /wp-json/formaforge/v1/forms</code>, <code className="font-mono text-xs">GET/PUT/DELETE /forms/&#123;id&#125;</code>, and <code className="font-mono text-xs">POST /forms/&#123;id&#125;/duplicate</code>.
                 </li>
                 <li>
-                  <strong>REST Submit Entry</strong>: <code className="font-mono text-xs">POST /wp-json/formaforge/v1/submit</code>
+                  <strong>Entries &amp; CSV Export (Admin)</strong>: <code className="font-mono text-xs">GET /entries</code>, <code className="font-mono text-xs">PATCH/DELETE /entries/&#123;id&#125;</code>, and <code className="font-mono text-xs">GET /entries/export</code> (with spreadsheet formula-prefix neutralization).
                 </li>
                 <li>
-                  <strong>Security &amp; Compliance</strong>: Every AJAX and REST submission enforces WordPress CSRF nonces (<code className="font-mono text-xs">check_ajax_referer</code>), prepared SQL queries (<code className="font-mono text-xs">$wpdb-&gt;prepare</code>), CR/LF email header sanitization, Google reCAPTCHA v2/v3 server-side verification, honeypot spam filtering, and WCAG 2.2 AA accessible form labels.
+                  <strong>Migration &amp; Settings (Admin)</strong>: <code className="font-mono text-xs">POST /import</code>, <code className="font-mono text-xs">GET /export</code>, <code className="font-mono text-xs">GET/POST /settings/recaptcha</code>, <code className="font-mono text-xs">GET/POST /settings/mailer</code>, <code className="font-mono text-xs">POST /settings/mailer/test</code>, and <code className="font-mono text-xs">GET/DELETE /mail-logs</code>.
+                </li>
+                <li>
+                  <strong>Public Submission</strong>: <code className="font-mono text-xs">POST /wp-json/formaforge/v1/submit</code> (and <code className="font-mono text-xs">wp_ajax_ff_submit_form</code>).
+                </li>
+                <li>
+                  <strong>Security &amp; Compliance</strong>: Every admin REST endpoint enforces <code className="font-mono text-xs">manage_options</code> and <code className="font-mono text-xs">X-WP-Nonce</code> verification, SQL queries use <code className="font-mono text-xs">$wpdb-&gt;prepare()</code>, outgoing webhooks enforce <code className="font-mono text-xs">http</code>/<code className="font-mono text-xs">https</code> via <code className="font-mono text-xs">wp_safe_remote_post()</code>, the wp-admin SPA uses safe DOM bindings (no raw HTML injection), and live secrets are masked on read.
                 </li>
               </ul>
             </>

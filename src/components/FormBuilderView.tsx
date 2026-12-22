@@ -20,6 +20,8 @@ import type {
   RecaptchaSize,
   RecaptchaTheme,
   RecaptchaVersion,
+  RepeaterSubField,
+  RepeaterSubFieldType,
   WordPressForm,
 } from '../types/forms';
 import { resolveEffectiveRecaptcha } from '../utils/logicEngine';
@@ -63,6 +65,7 @@ const PALETTE_GROUPS: Array<{ title: string; items: PaletteItem[] }> = [
       { type: 'file', label: 'File Upload' },
       { type: 'consent', label: 'Consent' },
       { type: 'rating', label: 'Rating' },
+      { type: 'repeater', label: 'Repeater' },
     ],
   },
   {
@@ -122,6 +125,7 @@ function createDefaultField(type: FieldType, count: number): FormField {
     quantity: 'Quantity',
     calculation: 'Calculated Total',
     rating: 'Satisfaction Rating',
+    repeater: 'Repeating Group',
     section: 'Section Heading',
     page_break: 'Next Step',
     html: 'Informational HTML',
@@ -158,6 +162,16 @@ function createDefaultField(type: FieldType, count: number): FormField {
     prevButtonText: type === 'page_break' ? 'Previous' : undefined,
     recaptchaTheme: type === 'recaptcha' ? 'light' : undefined,
     recaptchaSize: type === 'recaptcha' ? 'normal' : undefined,
+    repeaterFields:
+      type === 'repeater'
+        ? [
+            { id: 'col_1', label: 'Name', type: 'text', placeholder: 'Enter name', required: true },
+            { id: 'col_2', label: 'Email', type: 'email', placeholder: 'name@example.com', required: false },
+          ]
+        : undefined,
+    repeaterMinRows: type === 'repeater' ? 1 : undefined,
+    repeaterMaxRows: type === 'repeater' ? 10 : undefined,
+    repeaterAddLabel: type === 'repeater' ? 'Add Row' : undefined,
   };
 }
 
@@ -491,6 +505,32 @@ export function FormBuilderView({
                             </span>
                           </span>
                         </div>
+                      ) : field.type === 'repeater' ? (
+                        <div className="rounded border border-slate-200 bg-white p-2.5 space-y-2">
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            {(field.repeaterFields ?? []).slice(0, 3).map((sf) => (
+                              <div key={sf.id} className="space-y-1">
+                                <div className="truncate text-[11px] font-medium text-slate-600">
+                                  {sf.label}
+                                  {sf.required ? ' *' : ''}
+                                </div>
+                                <div className="h-7 rounded border border-slate-200 bg-slate-50 px-2 leading-7 text-[11px] text-slate-400 truncate">
+                                  {sf.placeholder || sf.type}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="flex items-center justify-between border-t border-slate-100 pt-1.5 text-[11px] text-slate-500 tabular-nums">
+                            <span className="font-medium text-blue-700">
+                              + {field.repeaterAddLabel || 'Add Row'}
+                            </span>
+                            <span>
+                              {(field.repeaterFields ?? []).length} col
+                              {(field.repeaterFields ?? []).length === 1 ? '' : 's'} · Min{' '}
+                              {field.repeaterMinRows ?? 0} / Max {field.repeaterMaxRows ?? 10}
+                            </span>
+                          </div>
+                        </div>
                       ) : field.type === 'calculation' ? (
                         <div className="rounded border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-600">
                           Formula: {field.calculationFormula || '0'}
@@ -589,7 +629,7 @@ export function FormBuilderView({
                     />
                   </div>
 
-                  {!['section', 'page_break', 'html', 'consent', 'calculation', 'recaptcha'].includes(
+                  {!['section', 'page_break', 'html', 'consent', 'calculation', 'recaptcha', 'repeater'].includes(
                     selectedField.type
                   ) && (
                     <div>
@@ -730,6 +770,206 @@ export function FormBuilderView({
                             +{f.id}
                           </button>
                         ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedField.type === 'repeater' && (
+                    <div className="space-y-3 border-t border-slate-100 pt-3">
+                      <div>
+                        <label
+                          htmlFor="insp-repeater-add-label"
+                          className="block text-xs font-medium text-slate-700"
+                        >
+                          Add Row Button Label
+                        </label>
+                        <input
+                          id="insp-repeater-add-label"
+                          type="text"
+                          value={selectedField.repeaterAddLabel ?? 'Add Row'}
+                          onChange={(e) =>
+                            handleUpdateField(selectedField.id, {
+                              repeaterAddLabel: e.target.value,
+                            })
+                          }
+                          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label
+                            htmlFor="insp-repeater-min"
+                            className="block text-xs font-medium text-slate-700"
+                          >
+                            Min Rows
+                          </label>
+                          <input
+                            id="insp-repeater-min"
+                            type="number"
+                            min={0}
+                            max={50}
+                            value={selectedField.repeaterMinRows ?? 1}
+                            onChange={(e) =>
+                              handleUpdateField(selectedField.id, {
+                                repeaterMinRows: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="insp-repeater-max"
+                            className="block text-xs font-medium text-slate-700"
+                          >
+                            Max Rows
+                          </label>
+                          <input
+                            id="insp-repeater-max"
+                            type="number"
+                            min={1}
+                            max={100}
+                            value={selectedField.repeaterMaxRows ?? 10}
+                            onChange={(e) =>
+                              handleUpdateField(selectedField.id, {
+                                repeaterMaxRows: Math.max(1, Number(e.target.value) || 10),
+                              })
+                            }
+                            className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 font-mono text-xs tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-2 border-t border-slate-100 pt-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-slate-700">
+                            Sub-Fields / Columns ({(selectedField.repeaterFields ?? []).length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const current = selectedField.repeaterFields ?? [];
+                              const nextCol: RepeaterSubField = {
+                                id: `col_${Date.now().toString(36)}_${current.length + 1}`,
+                                label: `Column ${current.length + 1}`,
+                                type: 'text',
+                                required: false,
+                              };
+                              handleUpdateField(selectedField.id, {
+                                repeaterFields: [...current, nextCol],
+                              });
+                            }}
+                            className="text-xs font-medium text-blue-600 hover:underline"
+                          >
+                            + Add Column
+                          </button>
+                        </div>
+
+                        <div className="space-y-2.5">
+                          {(selectedField.repeaterFields ?? []).map((sf, sfIdx) => {
+                            const updateSub = (patch: Partial<RepeaterSubField>) => {
+                              const next = [...(selectedField.repeaterFields ?? [])];
+                              next[sfIdx] = { ...sf, ...patch };
+                              handleUpdateField(selectedField.id, { repeaterFields: next });
+                            };
+                            return (
+                              <div
+                                key={sf.id}
+                                className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5 space-y-2"
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <input
+                                    type="text"
+                                    aria-label={`Column ${sfIdx + 1} label`}
+                                    value={sf.label}
+                                    onChange={(e) => updateSub({ label: e.target.value })}
+                                    placeholder="Column label"
+                                    className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                                  />
+                                  <select
+                                    aria-label={`Column ${sfIdx + 1} type`}
+                                    value={sf.type}
+                                    onChange={(e) =>
+                                      updateSub({
+                                        type: e.target.value as RepeaterSubFieldType,
+                                        choices:
+                                          e.target.value === 'select' && !sf.choices?.length
+                                            ? ['Option A', 'Option B']
+                                            : sf.choices,
+                                      })
+                                    }
+                                    className="shrink-0 rounded border border-slate-300 bg-white px-1.5 py-1 text-xs"
+                                  >
+                                    <option value="text">Text</option>
+                                    <option value="email">Email</option>
+                                    <option value="phone">Phone</option>
+                                    <option value="number">Number</option>
+                                    <option value="date">Date</option>
+                                    <option value="select">Select</option>
+                                  </select>
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove column ${sf.label}`}
+                                    disabled={(selectedField.repeaterFields ?? []).length <= 1}
+                                    onClick={() => {
+                                      const next = (selectedField.repeaterFields ?? []).filter(
+                                        (_, i) => i !== sfIdx
+                                      );
+                                      handleUpdateField(selectedField.id, {
+                                        repeaterFields: next,
+                                      });
+                                    }}
+                                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-2 min-w-0">
+                                  <input
+                                    type="text"
+                                    aria-label={`Column ${sfIdx + 1} placeholder`}
+                                    value={sf.placeholder ?? ''}
+                                    onChange={(e) =>
+                                      updateSub({ placeholder: e.target.value })
+                                    }
+                                    placeholder="Placeholder"
+                                    className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                                  />
+                                  <label className="flex shrink-0 items-center gap-1 text-[11px] text-slate-700 whitespace-nowrap">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(sf.required)}
+                                      onChange={(e) =>
+                                        updateSub({ required: e.target.checked })
+                                      }
+                                    />
+                                    <span>Req</span>
+                                  </label>
+                                </div>
+
+                                {sf.type === 'select' && (
+                                  <input
+                                    type="text"
+                                    aria-label={`Column ${sfIdx + 1} select options`}
+                                    value={(sf.choices ?? []).join(', ')}
+                                    onChange={(e) =>
+                                      updateSub({
+                                        choices: e.target.value
+                                          .split(',')
+                                          .map((s) => s.trim())
+                                          .filter(Boolean),
+                                      })
+                                    }
+                                    placeholder="Option A, Option B, Option C"
+                                    className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                                  />
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
                   )}

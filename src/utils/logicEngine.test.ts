@@ -271,4 +271,60 @@ test('simulateFormNotifications handles Mailgun delivery, automatic wp_mail fall
   assert.ok(smtpLogs[0].transportDetail.includes('smtp.postmarkapp.com:465 · SSL'));
 });
 
+test('Repeater field validates min/max rows and sub-fields, computes row-count formulas, evaluates rules, and formats merge tags', () => {
+  const eventForm = SEED_FORMS[1];
+  const repField = eventForm.fields.find((f) => f.id === 'ev_attendees')!;
+  assert.equal(repField.type, 'repeater');
+
+  // Empty repeater fails required/min-rows validation
+  const emptyErrs = validateFormFields(
+    [repField],
+    { ev_attendees: [{ att_name: '', att_email: '', att_diet: '' }] },
+    eventForm.fields
+  );
+  assert.ok(emptyErrs.ev_attendees);
+
+  // Invalid sub-field email fails validation
+  const badEmailErrs = validateFormFields(
+    [repField],
+    { ev_attendees: [{ att_name: 'Ada Lovelace', att_email: 'bad-email', att_diet: 'None' }] },
+    eventForm.fields
+  );
+  assert.ok(badEmailErrs.ev_attendees?.includes('Row 1'));
+
+  // Valid multi-row repeater passes validation
+  const rows = [
+    { att_name: 'Ada Lovelace', att_email: 'ada@example.com', att_diet: 'Vegetarian' },
+    { att_name: 'Grace Hopper', att_email: 'grace@example.com', att_diet: 'None' },
+  ];
+  const validErrs = validateFormFields([repField], { ev_attendees: rows }, eventForm.fields);
+  assert.equal(validErrs.ev_attendees, undefined);
+
+  // Calculation referencing repeater ID uses count of non-empty rows
+  const total = evaluateCalculationFormula('{ev_attendees} * 125', { ev_attendees: rows }, eventForm.fields);
+  assert.equal(total, 250);
+
+  // Conditional logic targeting repeater row count and text content
+  const bonusField = {
+    ...repField,
+    id: 'group_bonus',
+    conditionalLogic: {
+      enabled: true,
+      action: 'show' as const,
+      logicType: 'all' as const,
+      rules: [
+        { fieldId: 'ev_attendees', operator: 'greater_than' as const, value: '1' },
+        { fieldId: 'ev_attendees', operator: 'contains' as const, value: 'vegetarian' },
+      ],
+    },
+  };
+  assert.equal(evaluateFieldVisibility(bonusField, { ev_attendees: rows }, eventForm.fields), true);
+  assert.equal(evaluateFieldVisibility(bonusField, { ev_attendees: [rows[0]] }, eventForm.fields), false);
+
+  // Merge tags format repeater rows cleanly using sub-field labels
+  const merged = resolveMergeTags('Roster: {field:ev_attendees}', eventForm, { ev_attendees: rows });
+  assert.ok(merged.includes('Row 1: Full Name: Ada Lovelace'));
+  assert.ok(merged.includes('Row 2: Full Name: Grace Hopper'));
+});
+
 

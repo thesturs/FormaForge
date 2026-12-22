@@ -20,10 +20,30 @@ export type FieldType =
   | 'quantity'
   | 'calculation'
   | 'rating'
+  | 'repeater'
   | 'recaptcha'
   | 'section'
   | 'page_break'
   | 'html';
+
+export type RepeaterSubFieldType =
+  | 'text'
+  | 'email'
+  | 'phone'
+  | 'number'
+  | 'date'
+  | 'select';
+
+export interface RepeaterSubField {
+  id: string;
+  label: string;
+  type: RepeaterSubFieldType;
+  placeholder?: string;
+  required?: boolean;
+  choices?: string[];
+}
+
+export type RepeaterRow = Record<string, string>;
 
 export type RecaptchaVersion = 'v2_checkbox' | 'v2_invisible' | 'v3';
 export type RecaptchaTheme = 'light' | 'dark';
@@ -168,6 +188,10 @@ export interface FormField {
   prevButtonText?: string;
   recaptchaTheme?: RecaptchaTheme;
   recaptchaSize?: RecaptchaSize;
+  repeaterFields?: RepeaterSubField[];
+  repeaterMinRows?: number;
+  repeaterMaxRows?: number;
+  repeaterAddLabel?: string;
   conditionalLogic?: ConditionalLogic;
 }
 
@@ -240,7 +264,12 @@ export interface WordPressForm {
   webhooks: FormWebhook[];
 }
 
-export type EntryValue = string | string[] | number | boolean;
+export type EntryValue =
+  | string
+  | string[]
+  | number
+  | boolean
+  | RepeaterRow[];
 export type FormValuesMap = Record<string, EntryValue>;
 
 export type EntryStatus = 'unread' | 'read' | 'spam' | 'trash';

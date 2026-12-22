@@ -11,13 +11,64 @@ import type {
   GlobalRecaptchaConfig,
   MailSimOutcome,
   MailgunRegion,
+  RepeaterRow,
+  RepeaterSubField,
   SmtpEncryption,
   WordPressForm,
 } from '../types/forms';
 
-export function normalizeStringValue(val: EntryValue | undefined): string {
+export function isRepeaterRows(val: EntryValue | undefined): val is RepeaterRow[] {
+  return (
+    Array.isArray(val) &&
+    val.length > 0 &&
+    val.every(
+      (item) => item !== null && typeof item === 'object' && !Array.isArray(item)
+    )
+  );
+}
+
+export function isRowNonEmpty(row: RepeaterRow): boolean {
+  return Object.values(row).some((v) => String(v ?? '').trim().length > 0);
+}
+
+export function formatRepeaterRows(
+  rows: RepeaterRow[],
+  subFields?: RepeaterSubField[]
+): string {
+  const nonEmpty = rows.filter(isRowNonEmpty);
+  if (nonEmpty.length === 0) return '';
+  return nonEmpty
+    .map((row, idx) => {
+      const pairs =
+        subFields && subFields.length > 0
+          ? subFields
+              .map((sf) => {
+                const v = String(row[sf.id] ?? '').trim();
+                return v ? `${sf.label}: ${v}` : '';
+              })
+              .filter(Boolean)
+          : Object.entries(row)
+              .map(([k, v]) => {
+                const trimmed = String(v ?? '').trim();
+                return trimmed ? `${k}: ${trimmed}` : '';
+              })
+              .filter(Boolean);
+      return `Row ${idx + 1}: ${pairs.join(', ')}`;
+    })
+    .join(' | ');
+}
+
+export function normalizeStringValue(
+  val: EntryValue | undefined,
+  field?: FormField
+): string {
   if (val === undefined || val === null) return '';
-  if (Array.isArray(val)) return val.join(', ');
+  if (isRepeaterRows(val)) {
+    return formatRepeaterRows(val, field?.repeaterFields);
+  }
+  if (Array.isArray(val)) {
+    return (val as string[]).join(', ');
+  }
   if (typeof val === 'boolean') return val ? 'true' : '';
   return String(val);
 }
@@ -36,10 +87,14 @@ export function extractNumericValue(
     return val ? 1 : 0;
   }
 
+  if (isRepeaterRows(val)) {
+    return val.filter(isRowNonEmpty).length;
+  }
+
   // If field has choices with prices (e.g., product, select, radio, checkbox)
   if (field?.choices && field.choices.length > 0) {
     if (Array.isArray(val)) {
-      return val.reduce((sum, item) => {
+      return (val as string[]).reduce((sum, item) => {
         const match = field.choices?.find(
           (c) => c.value === item || c.label === item
         );
@@ -80,19 +135,33 @@ export function evaluateRule(
   const target = (rule.value ?? '').trim();
   const field = fieldsById?.get(rule.fieldId);
 
-  const strVal = normalizeStringValue(raw).trim();
+  const strVal = normalizeStringValue(raw, field).trim();
   const lowerVal = strVal.toLowerCase();
   const lowerTarget = target.toLowerCase();
 
   switch (rule.operator) {
     case 'is':
+      if (isRepeaterRows(raw)) {
+        return raw.some((row) =>
+          Object.values(row).some(
+            (cell) => String(cell ?? '').trim().toLowerCase() === lowerTarget
+          )
+        );
+      }
       if (Array.isArray(raw)) {
-        return raw.some((item) => item.toLowerCase() === lowerTarget);
+        return (raw as string[]).some((item) => item.toLowerCase() === lowerTarget);
       }
       return lowerVal === lowerTarget;
     case 'is_not':
+      if (isRepeaterRows(raw)) {
+        return !raw.some((row) =>
+          Object.values(row).some(
+            (cell) => String(cell ?? '').trim().toLowerCase() === lowerTarget
+          )
+        );
+      }
       if (Array.isArray(raw)) {
-        return !raw.some((item) => item.toLowerCase() === lowerTarget);
+        return !(raw as string[]).some((item) => item.toLowerCase() === lowerTarget);
       }
       return lowerVal !== lowerTarget;
     case 'contains':
@@ -110,8 +179,10 @@ export function evaluateRule(
       return Number.isFinite(rhs) ? lhs < rhs : false;
     }
     case 'is_empty':
+      if (isRepeaterRows(raw)) return raw.filter(isRowNonEmpty).length === 0;
       return Array.isArray(raw) ? raw.length === 0 : strVal.length === 0;
     case 'is_not_empty':
+      if (isRepeaterRows(raw)) return raw.filter(isRowNonEmpty).length > 0;
       return Array.isArray(raw) ? raw.length > 0 : strVal.length > 0;
     default:
       return true;
@@ -301,7 +372,45 @@ export function validateFieldValue(
     return null;
   }
 
-  const str = normalizeStringValue(value).trim();
+  if (field.type === 'repeater') {
+    const rows: RepeaterRow[] = isRepeaterRows(value) ? value : [];
+    const subFields = field.repeaterFields ?? [];
+    const minRows = Math.max(0, field.repeaterMinRows ?? (field.required ? 1 : 0));
+    const maxRows = field.repeaterMaxRows ?? 0;
+    const nonEmptyCount = rows.filter(isRowNonEmpty).length;
+
+    if ((field.required || minRows > 0) && nonEmptyCount < Math.max(field.required ? 1 : 0, minRows)) {
+      const needed = Math.max(field.required ? 1 : 0, minRows);
+      return `${field.label} requires at least ${needed} completed row${needed === 1 ? '' : 's'}.`;
+    }
+
+    if (maxRows > 0 && rows.length > maxRows) {
+      return `${field.label} allows a maximum of ${maxRows} row${maxRows === 1 ? '' : 's'}.`;
+    }
+
+    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const row = rows[rIdx];
+      const mustValidateRow = field.required || rIdx < minRows || isRowNonEmpty(row);
+      if (!mustValidateRow) continue;
+
+      for (const sf of subFields) {
+        const cell = String(row[sf.id] ?? '').trim();
+        if (sf.required && cell.length === 0) {
+          return `Row ${rIdx + 1}: ${sf.label} is required.`;
+        }
+        if (cell.length > 0 && sf.type === 'email' && !EMAIL_RE.test(cell)) {
+          return `Row ${rIdx + 1}: Enter a valid email for ${sf.label}.`;
+        }
+        if (cell.length > 0 && sf.type === 'number' && !Number.isFinite(Number(cell))) {
+          return `Row ${rIdx + 1}: Enter a valid number for ${sf.label}.`;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  const str = normalizeStringValue(value, field).trim();
 
   if (field.required) {
     if (field.type === 'consent') {
@@ -393,7 +502,7 @@ export function resolveMergeTags(
                   values,
                   form.fields
                 ).toFixed(2)}`
-              : normalizeStringValue(values[f.id]) || '—';
+              : normalizeStringValue(values[f.id], f) || '—';
           return `${f.label}: ${val}`;
         })
         .join('\n');
@@ -412,7 +521,7 @@ export function resolveMergeTags(
         );
         return `${field.currencyPrefix ?? '$'}${calc.toFixed(2)}`;
       }
-      return normalizeStringValue(values[fieldId]) || '—';
+      return normalizeStringValue(values[fieldId], field) || '—';
     }
 
     return match;

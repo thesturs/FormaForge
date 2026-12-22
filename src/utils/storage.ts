@@ -61,6 +61,9 @@ export function loadPluginConfigFromStorage(): PluginBundleConfig {
       pluginVersion:
         parsed.pluginVersion === '1.4.0' ||
         parsed.pluginVersion === '1.5.0' ||
+        parsed.pluginVersion === '1.6.0' ||
+        parsed.pluginVersion === '1.7.0' ||
+        parsed.pluginVersion === '1.8.0' ||
         !parsed.pluginVersion
           ? DEFAULT_PLUGIN_CONFIG.pluginVersion
           : parsed.pluginVersion,
@@ -95,10 +98,11 @@ export function savePluginConfigToStorage(config: PluginBundleConfig): void {
 }
 
 function escapeCsvCell(value: string): string {
-  if (/[",\n\r]/.test(value)) {
-    return `"${value.replace(/"/g, '""')}"`;
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
   }
-  return value;
+  return safe;
 }
 
 export function buildEntriesCsv(entries: FormEntry[], form?: WordPressForm): string {
@@ -135,7 +139,10 @@ export function buildEntriesCsv(entries: FormEntry[], form?: WordPressForm): str
           .join('; ')
       : '—',
     typeof entry.calculatedTotal === 'number' ? entry.calculatedTotal.toFixed(2) : '',
-    ...fieldIds.map((f) => normalizeStringValue(entry.values[f.id])),
+    ...fieldIds.map((f) => {
+      const formField = form?.fields.find((fld) => fld.id === f.id);
+      return normalizeStringValue(entry.values[f.id], formField);
+    }),
   ]);
 
   return [headers, ...rows]

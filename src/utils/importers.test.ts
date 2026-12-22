@@ -94,3 +94,75 @@ test('returns actionable error for malformed or unrecognized JSON', () => {
   assert.equal(unknownObj.ok, false);
   assert.ok(unknownObj.error?.includes('Unrecognized JSON'));
 });
+
+test('auto-converts Gravity Forms list/repeater and Forminator field groups into FormaForge repeater fields', () => {
+  const gfPayload = JSON.stringify({
+    '0': {
+      title: 'Team Roster GF',
+      fields: [
+        {
+          id: 10,
+          type: 'list',
+          label: 'Team Members',
+          isRequired: true,
+          enableColumns: true,
+          maxRows: 6,
+          choices: [
+            { text: 'Member Name', value: 'Member Name' },
+            { text: 'Role', value: 'Role' },
+          ],
+        },
+      ],
+      confirmations: {},
+      notifications: {},
+    },
+    version: '2.8.12',
+  });
+  const gfRes = parseImportPayload(gfPayload, 600);
+  assert.equal(gfRes.ok, true);
+  const gfRep = gfRes.forms[0].fields[0];
+  assert.equal(gfRep.type, 'repeater');
+  assert.equal(gfRep.repeaterMaxRows, 6);
+  assert.equal(gfRep.repeaterFields?.length, 2);
+  assert.equal(gfRep.repeaterFields?.[0].label, 'Member Name');
+
+  const fmPayload = JSON.stringify({
+    type: 'form',
+    data: {
+      settings: { formName: 'Emergency Contacts FM' },
+      wrappers: [
+        {
+          wrapper_id: 'wrapper-1',
+          fields: [
+            {
+              element_id: 'group-1',
+              type: 'group',
+              field_label: 'Emergency Contacts',
+              min_limit: 1,
+              max_limit: 4,
+              add_action_text: 'Add Contact',
+            },
+          ],
+        },
+        {
+          wrapper_id: 'wrapper-2',
+          parent_group: 'group-1',
+          fields: [
+            { element_id: 'text-1', type: 'text', field_label: 'Contact Name', required: true },
+            { element_id: 'phone-1', type: 'phone', field_label: 'Phone Number', required: true },
+          ],
+        },
+      ],
+    },
+  });
+  const fmRes = parseImportPayload(fmPayload, 610);
+  assert.equal(fmRes.ok, true);
+  assert.equal(fmRes.forms[0].fields.length, 1);
+  const fmRep = fmRes.forms[0].fields[0];
+  assert.equal(fmRep.type, 'repeater');
+  assert.equal(fmRep.repeaterAddLabel, 'Add Contact');
+  assert.equal(fmRep.repeaterMaxRows, 4);
+  assert.equal(fmRep.repeaterFields?.length, 2);
+  assert.equal(fmRep.repeaterFields?.[1].type, 'phone');
+});
+

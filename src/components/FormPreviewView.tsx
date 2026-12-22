@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Mail, RotateCcw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import {
+  CheckCircle2,
+  Mail,
+  Plus,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import type {
   EntryCaptchaResult,
   EntryMailLog,
@@ -9,6 +17,7 @@ import type {
   GlobalMailerConfig,
   GlobalRecaptchaConfig,
   MailSimOutcome,
+  RepeaterRow,
   WordPressForm,
 } from '../types/forms';
 import {
@@ -18,6 +27,7 @@ import {
   evaluateRecaptchaSubmission,
   formatMailerSummary,
   getPageBreakMeta,
+  isRepeaterRows,
   resolveEffectiveRecaptcha,
   resolveMergeTags,
   simulateFormNotifications,
@@ -49,10 +59,23 @@ export function FormPreviewView({
   onViewEntries,
   onBackToBuilder,
 }: FormPreviewViewProps) {
+  const createEmptyRepeaterRow = (field: FormField): RepeaterRow => {
+    const row: RepeaterRow = {};
+    for (const sf of field.repeaterFields ?? []) {
+      row[sf.id] = '';
+    }
+    return row;
+  };
+
   const buildInitialValues = (targetForm: WordPressForm): FormValuesMap => {
     const init: FormValuesMap = {};
     for (const f of targetForm.fields) {
-      if (f.defaultValue !== undefined && f.defaultValue !== '') {
+      if (f.type === 'repeater') {
+        const startCount = Math.max(1, f.repeaterMinRows ?? 1);
+        init[f.id] = Array.from({ length: startCount }, () =>
+          createEmptyRepeaterRow(f)
+        );
+      } else if (f.defaultValue !== undefined && f.defaultValue !== '') {
         init[f.id] = f.defaultValue;
       } else if (f.type === 'checkbox' || f.type === 'multiselect') {
         init[f.id] = [];
@@ -640,6 +663,148 @@ export function FormPreviewView({
                             {field.required && <span className="ml-1 text-red-600">*</span>}
                           </span>
                         </label>
+                      ) : field.type === 'repeater' ? (
+                        (() => {
+                          const subFields = field.repeaterFields ?? [];
+                          const rawVal = values[field.id];
+                          const rows: RepeaterRow[] = isRepeaterRows(rawVal)
+                            ? rawVal
+                            : [createEmptyRepeaterRow(field)];
+                          const minRows = Math.max(0, field.repeaterMinRows ?? 1);
+                          const maxRows = field.repeaterMaxRows ?? 10;
+
+                          const updateCell = (rowIdx: number, subId: string, cellVal: string) => {
+                            const nextRows = rows.map((r, i) =>
+                              i === rowIdx ? { ...r, [subId]: cellVal } : r
+                            );
+                            setFieldValue(field.id, nextRows);
+                          };
+
+                          const addRow = () => {
+                            if (maxRows > 0 && rows.length >= maxRows) return;
+                            setFieldValue(field.id, [...rows, createEmptyRepeaterRow(field)]);
+                          };
+
+                          const removeRow = (rowIdx: number) => {
+                            if (rows.length <= Math.max(1, minRows)) return;
+                            setFieldValue(
+                              field.id,
+                              rows.filter((_, i) => i !== rowIdx)
+                            );
+                          };
+
+                          return (
+                            <div
+                              className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5"
+                              data-testid={`repeater-${field.id}`}
+                            >
+                              {rows.map((row, rowIdx) => (
+                                <div
+                                  key={rowIdx}
+                                  className="rounded-md border border-slate-200 bg-white p-3 space-y-2.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                                    <span className="text-xs font-semibold text-slate-600 tabular-nums">
+                                      Row {rowIdx + 1}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeRow(rowIdx)}
+                                      disabled={rows.length <= Math.max(1, minRows)}
+                                      aria-label={`Remove ${field.label} row ${rowIdx + 1}`}
+                                      className="inline-flex min-h-[30px] items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-500 hover:bg-red-50 hover:text-red-600 disabled:opacity-35"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                      <span>Remove</span>
+                                    </button>
+                                  </div>
+
+                                  <div
+                                    className={`grid grid-cols-1 gap-3 ${
+                                      subFields.length === 2
+                                        ? 'sm:grid-cols-2'
+                                        : subFields.length >= 3
+                                          ? 'sm:grid-cols-3'
+                                          : ''
+                                    }`}
+                                  >
+                                    {subFields.map((sf) => {
+                                      const cellId = `${inputId}_r${rowIdx}_${sf.id}`;
+                                      return (
+                                        <div key={sf.id}>
+                                          <label
+                                            htmlFor={cellId}
+                                            className="block text-xs font-medium text-slate-700"
+                                          >
+                                            {sf.label}
+                                            {sf.required && (
+                                              <span className="ml-0.5 text-red-600">*</span>
+                                            )}
+                                          </label>
+                                          {sf.type === 'select' ? (
+                                            <select
+                                              id={cellId}
+                                              value={row[sf.id] ?? ''}
+                                              onChange={(e) =>
+                                                updateCell(rowIdx, sf.id, e.target.value)
+                                              }
+                                              className="mt-1 min-h-[38px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                                            >
+                                              <option value="">Select...</option>
+                                              {(sf.choices ?? []).map((opt, oIdx) => (
+                                                <option key={oIdx} value={opt}>
+                                                  {opt}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          ) : (
+                                            <input
+                                              id={cellId}
+                                              type={
+                                                sf.type === 'email'
+                                                  ? 'email'
+                                                  : sf.type === 'number'
+                                                    ? 'number'
+                                                    : sf.type === 'date'
+                                                      ? 'date'
+                                                      : sf.type === 'phone'
+                                                        ? 'tel'
+                                                        : 'text'
+                                              }
+                                              value={row[sf.id] ?? ''}
+                                              onChange={(e) =>
+                                                updateCell(rowIdx, sf.id, e.target.value)
+                                              }
+                                              placeholder={sf.placeholder}
+                                              className="mt-1 min-h-[38px] w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                                            />
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              ))}
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={addRow}
+                                  disabled={maxRows > 0 && rows.length >= maxRows}
+                                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-blue-600 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-40 whitespace-nowrap"
+                                >
+                                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>{field.repeaterAddLabel || 'Add Row'}</span>
+                                </button>
+                                <span className="text-xs text-slate-500 tabular-nums">
+                                  {rows.length}
+                                  {maxRows > 0 ? ` / ${maxRows}` : ''} row
+                                  {rows.length === 1 ? '' : 's'}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })()
                       ) : field.type === 'rating' ? (
                         <div className="flex items-center gap-2">
                           {[1, 2, 3, 4, 5].map((star) => (

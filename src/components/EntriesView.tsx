@@ -11,7 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { EntryStatus, FormEntry, WordPressForm } from '../types/forms';
-import { normalizeStringValue } from '../utils/logicEngine';
+import { isRepeaterRows, normalizeStringValue } from '../utils/logicEngine';
 import { buildEntriesCsv, triggerFileDownload } from '../utils/storage';
 
 interface EntriesViewProps {
@@ -363,13 +363,60 @@ export function EntriesView({
               <dl className="mt-4 divide-y divide-slate-100 text-sm">
                 {Object.entries(selectedEntry.values).map(([fieldId, value]) => {
                   const field = selectedForm?.fields.find((f) => f.id === fieldId);
+                  if (isRepeaterRows(value)) {
+                    const cols =
+                      field?.repeaterFields && field.repeaterFields.length > 0
+                        ? field.repeaterFields.map((sf) => ({ id: sf.id, label: sf.label }))
+                        : Array.from(
+                            new Set(value.flatMap((r) => Object.keys(r)))
+                          ).map((k) => ({ id: k, label: k }));
+                    return (
+                      <div key={fieldId} className="py-2.5">
+                        <dt className="text-xs font-medium text-slate-500 tabular-nums">
+                          {field?.label || fieldId} ({value.length} row
+                          {value.length === 1 ? '' : 's'})
+                        </dt>
+                        <dd className="mt-1.5 overflow-x-auto rounded-md border border-slate-200">
+                          <table className="w-full border-collapse text-left text-xs">
+                            <thead className="bg-slate-50 text-slate-500">
+                              <tr className="border-b border-slate-200">
+                                <th className="px-2.5 py-1.5 font-medium">#</th>
+                                {cols.map((col) => (
+                                  <th key={col.id} className="px-2.5 py-1.5 font-medium">
+                                    {col.label}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {value.map((row, rIdx) => (
+                                <tr key={rIdx}>
+                                  <td className="px-2.5 py-1.5 font-mono text-slate-400 tabular-nums">
+                                    {rIdx + 1}
+                                  </td>
+                                  {cols.map((col) => (
+                                    <td
+                                      key={col.id}
+                                      className="px-2.5 py-1.5 text-slate-800 break-words"
+                                    >
+                                      {row[col.id] || '—'}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </dd>
+                      </div>
+                    );
+                  }
                   return (
                     <div key={fieldId} className="py-2.5">
                       <dt className="text-xs font-medium text-slate-500">
                         {field?.label || fieldId}
                       </dt>
                       <dd className="mt-0.5 text-sm text-slate-900 break-words">
-                        {normalizeStringValue(value) || '—'}
+                        {normalizeStringValue(value, field) || '—'}
                       </dd>
                     </div>
                   );

@@ -376,6 +376,7 @@ export default function App() {
             <PluginPackageView
               config={pluginConfig}
               forms={forms}
+              entries={entries}
               onUpdateConfig={setPluginConfig}
             />
           )}

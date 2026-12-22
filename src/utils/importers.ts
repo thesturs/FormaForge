@@ -13,6 +13,8 @@ import type {
   ImportResult,
   RecaptchaTheme,
   RecaptchaVersion,
+  RepeaterSubField,
+  RepeaterSubFieldType,
   WordPressForm,
 } from '../types/forms';
 
@@ -159,9 +161,21 @@ function mapGravityFieldType(gfType: string): FieldType {
     calculation: 'calculation',
     survey: 'rating',
     likert: 'rating',
+    list: 'repeater',
+    repeater: 'repeater',
     captcha: 'recaptcha',
   };
   return map[t] ?? 'text';
+}
+
+function mapRepeaterSubType(raw: string): RepeaterSubFieldType {
+  const t = raw.toLowerCase();
+  if (t === 'email') return 'email';
+  if (t === 'phone') return 'phone';
+  if (t === 'number' || t === 'quantity' || t === 'currency') return 'number';
+  if (t === 'date' || t === 'date-time') return 'date';
+  if (t === 'select' || t === 'radio') return 'select';
+  return 'text';
 }
 
 function normalizeRecaptchaVersion(raw: string): RecaptchaVersion {
@@ -277,6 +291,58 @@ function convertGravityForms(
         };
       }
 
+      let repeaterFields: RepeaterSubField[] | undefined;
+      let repeaterMinRows: number | undefined;
+      let repeaterMaxRows: number | undefined;
+      let repeaterAddLabel: string | undefined;
+
+      if (mappedType === 'repeater') {
+        if (origType.toLowerCase() === 'repeater' && Array.isArray(rec.fields) && rec.fields.length > 0) {
+          repeaterFields = rec.fields
+            .map((sf, sIdx) => {
+              const sr = asRecord(sf);
+              if (!sr) return null;
+              const sType = mapRepeaterSubType(asString(sr.type, 'text'));
+              const sChoices = Array.isArray(sr.choices)
+                ? sr.choices.map((c) => asString(asRecord(c)?.text ?? asRecord(c)?.label ?? c, 'Option'))
+                : undefined;
+              return {
+                id: makeFieldId('col', asString(sr.id, String(sIdx + 1)), sIdx),
+                label: asString(sr.label, `Column ${sIdx + 1}`),
+                type: sType,
+                placeholder: asString(sr.placeholder) || undefined,
+                required: asBool(sr.isRequired),
+                choices: sType === 'select' ? sChoices : undefined,
+              } as RepeaterSubField;
+            })
+            .filter((sf): sf is RepeaterSubField => sf !== null);
+        } else if (asBool(rec.enableColumns) && rawChoices && rawChoices.length > 0) {
+          repeaterFields = rawChoices.map((c, cIdx) => {
+            const cr = asRecord(c) ?? {};
+            const colLabel = asString(cr.text ?? cr.label, `Column ${cIdx + 1}`);
+            return {
+              id: `col_${cIdx + 1}`,
+              label: colLabel,
+              type: 'text',
+              required: false,
+            };
+          });
+        } else {
+          repeaterFields = [
+            {
+              id: 'col_1',
+              label: asString(rec.label, 'Item'),
+              type: 'text',
+              required: asBool(rec.isRequired),
+            },
+          ];
+        }
+        repeaterMinRows = asBool(rec.isRequired) ? 1 : 0;
+        const maxR = Number(rec.maxRows ?? rec.maxItems);
+        repeaterMaxRows = Number.isFinite(maxR) && maxR > 0 ? maxR : 10;
+        repeaterAddLabel = asString(rec.addButtonText, 'Add Row');
+      }
+
       const field: FormField = {
         id: newId,
         type: mappedType,
@@ -288,7 +354,7 @@ function convertGravityForms(
         required: isCaptcha ? true : asBool(rec.isRequired),
         width,
         cssClass: cssClass || undefined,
-        choices,
+        choices: mappedType === 'repeater' ? undefined : choices,
         unitPrice: parsePrice(rec.basePrice),
         calculationFormula: formula || undefined,
         currencyPrefix: mappedType === 'calculation' ? '$' : undefined,
@@ -298,21 +364,27 @@ function convertGravityForms(
         prevButtonText: asString(asRecord(rec.previousButton)?.text) || undefined,
         recaptchaTheme: captchaTheme,
         recaptchaSize: isCaptcha && asString(rec.simpleCaptchaSize) === 'small' ? 'compact' : isCaptcha ? 'normal' : undefined,
+        repeaterFields,
+        repeaterMinRows,
+        repeaterMaxRows,
+        repeaterAddLabel,
         conditionalLogic,
       };
 
       fields.push(field);
 
       const unknownNote =
-        !['text', 'textarea', 'select', 'multiselect', 'number', 'checkbox', 'radio', 'hidden', 'html', 'section', 'page', 'name', 'date', 'time', 'phone', 'address', 'website', 'email', 'fileupload', 'consent', 'product', 'quantity', 'total', 'calculation', 'survey', 'captcha'].includes(origType.toLowerCase())
+        !['text', 'textarea', 'select', 'multiselect', 'number', 'checkbox', 'radio', 'hidden', 'html', 'section', 'page', 'name', 'date', 'time', 'phone', 'address', 'website', 'email', 'fileupload', 'consent', 'product', 'quantity', 'total', 'calculation', 'survey', 'list', 'repeater', 'captcha'].includes(origType.toLowerCase())
           ? `Converted custom Gravity Forms "${origType}" to ${mappedType}`
           : isCalcNumber
             ? 'Converted calculated number field with formula preserved'
-            : isCaptcha
-              ? `Auto-converted Gravity Forms CAPTCHA to Google reCAPTCHA (${captchaVer})`
-              : undefined;
+            : mappedType === 'repeater'
+              ? `Converted Gravity Forms ${origType} to Repeater (${repeaterFields?.length ?? 1} column${(repeaterFields?.length ?? 1) === 1 ? '' : 's'})`
+              : isCaptcha
+                ? `Auto-converted Gravity Forms CAPTCHA to Google reCAPTCHA (${captchaVer})`
+                : undefined;
 
-      if (unknownNote && !isCalcNumber && !isCaptcha) {
+      if (unknownNote && !isCalcNumber && !isCaptcha && mappedType !== 'repeater') {
         warnings.push(`${field.label}: ${unknownNote}`);
       }
 
@@ -459,6 +531,7 @@ function mapWpFormsFieldType(wpfType: string): FieldType {
     'payment-select': 'select',
     'payment-checkbox': 'checkbox',
     'payment-total': 'calculation',
+    repeater: 'repeater',
   };
   return map[t] ?? 'text';
 }
@@ -549,6 +622,30 @@ function convertWpForms(
           ? 'third'
           : 'full';
 
+      let wpfRepeaterFields: RepeaterSubField[] | undefined;
+      if (mappedType === 'repeater') {
+        const nestedCols = Array.isArray(rec.columns)
+          ? rec.columns
+          : Array.isArray(rec.fields)
+            ? rec.fields
+            : [];
+        wpfRepeaterFields =
+          nestedCols.length > 0
+            ? nestedCols.map((col, cIdx) => {
+                const cr = asRecord(col) ?? {};
+                return {
+                  id: `col_${cIdx + 1}`,
+                  label: asString(cr.label, `Column ${cIdx + 1}`),
+                  type: mapRepeaterSubType(asString(cr.type, 'text')),
+                  required: asBool(cr.required),
+                };
+              })
+            : [
+                { id: 'col_1', label: 'Item', type: 'text', required: asBool(rec.required) },
+                { id: 'col_2', label: 'Details', type: 'text', required: false },
+              ];
+      }
+
       const field: FormField = {
         id: newId,
         type: mappedType,
@@ -573,6 +670,10 @@ function convertWpForms(
             : undefined,
         nextButtonText: asString(rec.next) || undefined,
         prevButtonText: asString(rec.prev) || undefined,
+        repeaterFields: wpfRepeaterFields,
+        repeaterMinRows: mappedType === 'repeater' ? (asBool(rec.required) ? 1 : 0) : undefined,
+        repeaterMaxRows: mappedType === 'repeater' ? (Number(rec.rows_limit) || 10) : undefined,
+        repeaterAddLabel: mappedType === 'repeater' ? asString(rec.button_add_label, 'Add Row') : undefined,
         conditionalLogic,
       };
 
@@ -752,6 +853,7 @@ function mapForminatorFieldType(fmType: string): FieldType {
     pagination: 'page_break',
     calculation: 'calculation',
     rating: 'rating',
+    group: 'repeater',
     captcha: 'recaptcha',
   };
   return map[t] ?? 'text';
@@ -774,21 +876,22 @@ function convertForminator(
     const settingsRec = asRecord(dataRec.settings) ?? {};
 
     // Forminator stores fields inside data.fields[] or nested inside data.wrappers[].fields[]
-    const rawFields: Array<{ field: UnknownRecord; colCount: number }> = [];
+    const rawFields: Array<{ field: UnknownRecord; colCount: number; wrapperParentGroup: string }> = [];
 
     if (Array.isArray(dataRec.fields) && dataRec.fields.length > 0) {
       dataRec.fields.forEach((f) => {
         const rec = asRecord(f);
-        if (rec) rawFields.push({ field: rec, colCount: 1 });
+        if (rec) rawFields.push({ field: rec, colCount: 1, wrapperParentGroup: '' });
       });
     } else if (Array.isArray(dataRec.wrappers)) {
       dataRec.wrappers.forEach((w) => {
         const wr = asRecord(w);
+        const wrapperParentGroup = asString(wr?.parent_group);
         const wFields = Array.isArray(wr?.fields) ? wr.fields : [];
         const colCount = wFields.length;
         wFields.forEach((f) => {
           const rec = asRecord(f);
-          if (rec) rawFields.push({ field: rec, colCount });
+          if (rec) rawFields.push({ field: rec, colCount, wrapperParentGroup });
         });
       });
     }
@@ -802,7 +905,20 @@ function convertForminator(
     const fields: FormField[] = [];
     let fmRecaptcha: FormRecaptchaSettings | undefined;
 
-    rawFields.forEach(({ field: rec, colCount }, fIdx) => {
+    // Collect Forminator child fields belonging to a Field Group (repeater)
+    const groupedChildrenByParent = new Map<string, UnknownRecord[]>();
+    rawFields.forEach(({ field: rec, wrapperParentGroup }) => {
+      const parentGroup = asString(rec.parent_group) || wrapperParentGroup;
+      if (parentGroup) {
+        const list = groupedChildrenByParent.get(parentGroup) ?? [];
+        list.push(rec);
+        groupedChildrenByParent.set(parentGroup, list);
+      }
+    });
+
+    rawFields.forEach(({ field: rec, colCount, wrapperParentGroup }, fIdx) => {
+      // Skip child fields already nested inside a parent Forminator group repeater
+      if (asString(rec.parent_group) || wrapperParentGroup) return;
       const origType = asString(rec.type, 'text');
       const mappedType = mapForminatorFieldType(origType);
       const origId = asString(rec.element_id ?? rec.id, `field_${fIdx + 1}`);
@@ -866,6 +982,44 @@ function convertForminator(
         };
       }
 
+      let fmRepeaterFields: RepeaterSubField[] | undefined;
+      let fmRepeaterMin: number | undefined;
+      let fmRepeaterMax: number | undefined;
+      let fmRepeaterAdd: string | undefined;
+
+      if (mappedType === 'repeater') {
+        const childRecs =
+          groupedChildrenByParent.get(origId) ??
+          (Array.isArray(rec.fields)
+            ? rec.fields.map((x) => asRecord(x)).filter((x): x is UnknownRecord => x !== null)
+            : []);
+        fmRepeaterFields =
+          childRecs.length > 0
+            ? childRecs.map((child, cIdx) => {
+                const cType = mapRepeaterSubType(asString(child.type, 'text'));
+                const cOpts = Array.isArray(child.options)
+                  ? child.options.map((o) => asString(asRecord(o)?.label ?? o, 'Option'))
+                  : undefined;
+                return {
+                  id: makeFieldId('col', asString(child.element_id ?? child.id, String(cIdx + 1)), cIdx),
+                  label: asString(child.field_label ?? child.title, `Field ${cIdx + 1}`),
+                  type: cType,
+                  placeholder: asString(child.placeholder) || undefined,
+                  required: asBool(child.required),
+                  choices: cType === 'select' ? cOpts : undefined,
+                };
+              })
+            : [
+                { id: 'col_1', label: 'Item Name', type: 'text', required: false },
+                { id: 'col_2', label: 'Value', type: 'text', required: false },
+              ];
+        const minL = Number(rec.min_limit);
+        const maxL = Number(rec.max_limit);
+        fmRepeaterMin = Number.isFinite(minL) && minL > 0 ? minL : 1;
+        fmRepeaterMax = Number.isFinite(maxL) && maxL > 0 ? maxL : 10;
+        fmRepeaterAdd = asString(rec.add_action_text, 'Add Item');
+      }
+
       const field: FormField = {
         id: newId,
         type: mappedType,
@@ -886,6 +1040,10 @@ function convertForminator(
         nextButtonText: asString(rec['pagination-label']) || undefined,
         recaptchaTheme: fmCaptchaTheme,
         recaptchaSize: isFmCaptcha && asString(rec.captcha_size) === 'compact' ? 'compact' : isFmCaptcha ? 'normal' : undefined,
+        repeaterFields: fmRepeaterFields,
+        repeaterMinRows: fmRepeaterMin,
+        repeaterMaxRows: fmRepeaterMax,
+        repeaterAddLabel: fmRepeaterAdd,
         conditionalLogic,
       };
 
@@ -898,9 +1056,11 @@ function convertForminator(
         hasConditionalLogic: Boolean(conditionalLogic?.enabled),
         notes: isFmCaptcha
           ? `Auto-converted Forminator CAPTCHA (${fmCaptchaVer}, threshold ${fmRecaptcha?.scoreThreshold ?? 0.5})`
-          : colCount > 1
-            ? `Preserved ${colCount}-column Forminator wrapper layout`
-            : undefined,
+          : mappedType === 'repeater'
+            ? `Converted Forminator Field Group repeater (${fmRepeaterFields?.length ?? 0} sub-fields)`
+            : colCount > 1
+              ? `Preserved ${colCount}-column Forminator wrapper layout`
+              : undefined,
       });
     });
 
