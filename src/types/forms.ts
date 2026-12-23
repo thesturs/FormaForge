@@ -81,6 +81,58 @@ export interface EffectiveRecaptchaPolicy {
   actionName: string;
 }
 
+export type AntiSpamChallengeProvider = 'none' | 'turnstile' | 'hcaptcha' | 'math';
+export type TurnstileMode = 'managed' | 'non-interactive' | 'invisible';
+
+export interface GlobalAntiSpamConfig {
+  challengeProvider: AntiSpamChallengeProvider;
+  turnstileMode: TurnstileMode;
+  turnstileTheme: 'auto' | 'light' | 'dark';
+  hcaptchaTheme: 'light' | 'dark';
+  hcaptchaSize: 'normal' | 'compact';
+  credentialMode: RecaptchaCredentialMode;
+  timeTrapEnabled: boolean;
+  minSubmitSeconds: number;
+  rateLimitEnabled: boolean;
+  rateLimitMax: number;
+  rateLimitWindowMinutes: number;
+  keywordBlocklistEnabled: boolean;
+  blockedKeywords: string;
+  blockDisposableEmails: boolean;
+  maxLinksAllowed: number;
+  akismetEnabled: boolean;
+}
+
+export interface FormAntiSpamSettings {
+  challengeMode: 'inherit' | AntiSpamChallengeProvider;
+  timeTrapEnabled?: boolean;
+  minSubmitSeconds?: number;
+  rateLimitEnabled?: boolean;
+  keywordBlocklistEnabled?: boolean;
+  blockDisposableEmails?: boolean;
+  akismetEnabled?: boolean;
+}
+
+export interface EffectiveAntiSpamPolicy {
+  honeypotEnabled: boolean;
+  challengeProvider: AntiSpamChallengeProvider;
+  challengeSource: 'global' | 'custom' | 'none';
+  turnstileMode: TurnstileMode;
+  turnstileTheme: 'auto' | 'light' | 'dark';
+  hcaptchaTheme: 'light' | 'dark';
+  hcaptchaSize: 'normal' | 'compact';
+  timeTrapEnabled: boolean;
+  minSubmitSeconds: number;
+  rateLimitEnabled: boolean;
+  rateLimitMax: number;
+  rateLimitWindowMinutes: number;
+  keywordBlocklistEnabled: boolean;
+  blockedKeywords: string[];
+  blockDisposableEmails: boolean;
+  maxLinksAllowed: number;
+  akismetEnabled: boolean;
+}
+
 export type MailProvider = 'wp_mail' | 'mailgun' | 'smtp';
 export type MailgunRegion = 'us' | 'eu';
 export type SmtpEncryption = 'tls' | 'ssl' | 'none';
@@ -227,6 +279,32 @@ export interface FormWebhook {
   secretHeader?: string;
 }
 
+export type FormThemePreset =
+  | 'classic'
+  | 'card'
+  | 'minimal'
+  | 'dark'
+  | 'editorial'
+  | 'bold';
+
+export type FormInputStyle = 'outlined' | 'filled' | 'underline';
+export type FormButtonStyle = 'solid' | 'outline' | 'full';
+export type FormLabelStyle =
+  | 'top'
+  | 'left'
+  | 'floating_inside'
+  | 'floating_notch';
+
+export interface FormThemeConfig {
+  preset: FormThemePreset;
+  labelStyle?: FormLabelStyle;
+  accentColor?: string;
+  surfaceColor?: string;
+  borderRadius?: number;
+  inputStyle?: FormInputStyle;
+  buttonStyle?: FormButtonStyle;
+}
+
 export interface FormSettings {
   submitButtonText: string;
   honeypotEnabled: boolean;
@@ -239,6 +317,8 @@ export interface FormSettings {
   labelPlacement: 'top' | 'left';
   customCssClass?: string;
   recaptcha?: FormRecaptchaSettings;
+  antiSpam?: FormAntiSpamSettings;
+  theme?: FormThemeConfig;
 }
 
 export type FormSource = 'native' | 'gravityforms' | 'wpforms' | 'forminator';
@@ -322,6 +402,23 @@ export interface ImportResult {
   error?: string;
 }
 
+export interface PluginUpdaterConfig {
+  enabled: boolean;
+  driveFolderId: string;
+  driveFolderName: string;
+  manifestFileId: string;
+  manifestUrl: string;
+  manualManifestOverride?: boolean;
+  latestZipFileId: string;
+  keepVersionedArchives: boolean;
+  verifySha256: boolean;
+  releaseNotes: string;
+  lastPublishedVersion?: string;
+  lastPublishedAt?: string;
+  lastPublishedSha256?: string;
+  lastPublishedBytes?: number;
+}
+
 export interface PluginBundleConfig {
   pluginName: string;
   pluginSlug: string;
@@ -335,7 +432,9 @@ export interface PluginBundleConfig {
   enableImporters: boolean;
   enableHoneypot: boolean;
   recaptcha: GlobalRecaptchaConfig;
+  antiSpam: GlobalAntiSpamConfig;
   mailer: GlobalMailerConfig;
+  updater: PluginUpdaterConfig;
 }
 
 export interface GeneratedPluginFile {
@@ -351,4 +450,5 @@ export type ActiveWorkspaceView =
   | 'preview'
   | 'import'
   | 'entries'
-  | 'plugin';
+  | 'plugin'
+  | 'drive';

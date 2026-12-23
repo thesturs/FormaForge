@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -38,30 +38,79 @@ export function EntriesView({
     entries[0]?.id ?? null
   );
   const [expandedMailLogId, setExpandedMailLogId] = useState<string | null>(null);
+  const [pageSize, setPageSize] = useState<25 | 50 | 100>(25);
+  const [currentPage, setCurrentPage] = useState(1);
+
+  const deferredSearch = useDeferredValue(search);
+
+  useEffect(() => {
+    setFormFilter(initialFormId || 'all');
+  }, [initialFormId]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [formFilter, statusFilter, deferredSearch, pageSize]);
 
   const formsById = useMemo(() => new Map(forms.map((f) => [f.id, f])), [forms]);
 
-  const filteredEntries = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return entries.filter((e) => {
+  // Pre-compute lowercased search corpus and summary text once per entries update
+  const indexedEntries = useMemo(() => {
+    return entries.map((e) => {
+      const entryForm = formsById.get(e.formId);
+      const flatParts: string[] = [];
+      let firstNonEmpty = '';
+      for (const val of Object.values(e.values)) {
+        const s = normalizeStringValue(val);
+        if (s) {
+          if (!firstNonEmpty) firstNonEmpty = s;
+          flatParts.push(s.toLowerCase());
+        }
+      }
+      const preferredField = entryForm?.fields.find(
+        (f) =>
+          (f.type === 'name' || f.type === 'email') &&
+          normalizeStringValue(e.values[f.id]).length > 0
+      );
+      const summary =
+        (preferredField ? normalizeStringValue(e.values[preferredField.id]) : '') ||
+        firstNonEmpty ||
+        'No field values';
+      return {
+        entry: e,
+        summary,
+        searchBlob: `${e.formTitle.toLowerCase()} ${e.entryNumber} ${flatParts.join(' ')}`,
+      };
+    });
+  }, [entries, formsById]);
+
+  const filteredIndexed = useMemo(() => {
+    const q = deferredSearch.trim().toLowerCase();
+    return indexedEntries.filter(({ entry: e, searchBlob }) => {
       if (formFilter !== 'all' && e.formId !== formFilter) return false;
       if (statusFilter === 'unread' && e.status !== 'unread') return false;
       if (statusFilter === 'starred' && !e.starred) return false;
       if (statusFilter === 'spam' && e.status !== 'spam') return false;
       if (!q) return true;
-      const flatValues = Object.values(e.values)
-        .map((v) => normalizeStringValue(v).toLowerCase())
-        .join(' ');
-      return (
-        e.formTitle.toLowerCase().includes(q) ||
-        String(e.entryNumber).includes(q) ||
-        flatValues.includes(q)
-      );
+      return searchBlob.includes(q);
     });
-  }, [entries, formFilter, statusFilter, search]);
+  }, [indexedEntries, formFilter, statusFilter, deferredSearch]);
+
+  const filteredEntries = useMemo(
+    () => filteredIndexed.map((item) => item.entry),
+    [filteredIndexed]
+  );
+
+  const totalPages = Math.max(1, Math.ceil(filteredIndexed.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageStart = (safePage - 1) * pageSize;
+  const pagedItems = useMemo(
+    () => filteredIndexed.slice(pageStart, pageStart + pageSize),
+    [filteredIndexed, pageStart, pageSize]
+  );
 
   const selectedEntry =
     filteredEntries.find((e) => e.id === selectedEntryId) ??
+    pagedItems[0]?.entry ??
     filteredEntries[0] ??
     null;
 
@@ -78,7 +127,7 @@ export function EntriesView({
       {/* Filter Toolbar */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="relative min-w-[220px]">
+          <div className="relative w-full max-w-full sm:w-auto sm:min-w-[220px]">
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
               aria-hidden="true"
@@ -96,7 +145,7 @@ export function EntriesView({
             />
           </div>
 
-          <div>
+          <div className="w-full max-w-full sm:w-auto">
             <label htmlFor="entries-form-filter" className="sr-only">
               Filter by form
             </label>
@@ -104,7 +153,7 @@ export function EntriesView({
               id="entries-form-filter"
               value={formFilter}
               onChange={(e) => setFormFilter(e.target.value)}
-              className="min-h-[40px] rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
+              className="min-h-[40px] w-full max-w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 sm:w-auto"
             >
               <option value="all">All Forms</option>
               {forms.map((f) => (
@@ -118,7 +167,7 @@ export function EntriesView({
           <div
             role="group"
             aria-label="Filter entries by status"
-            className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1"
+            className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1"
           >
             {(
               [
@@ -192,22 +241,8 @@ export function EntriesView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {filteredEntries.map((entry) => {
+                  {pagedItems.map(({ entry, summary: firstText }) => {
                     const isSelected = selectedEntry?.id === entry.id;
-                    const entryForm = formsById.get(entry.formId);
-                    const preferredField = entryForm?.fields.find(
-                      (f) =>
-                        (f.type === 'name' || f.type === 'email') &&
-                        normalizeStringValue(entry.values[f.id]).length > 0
-                    );
-                    const firstText =
-                      (preferredField
-                        ? normalizeStringValue(entry.values[preferredField.id])
-                        : '') ||
-                      Object.values(entry.values)
-                        .map((v) => normalizeStringValue(v))
-                        .find((v) => v.length > 0) ||
-                      'No field values';
 
                     return (
                       <tr
@@ -308,6 +343,50 @@ export function EntriesView({
                   })}
                 </tbody>
               </table>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-600">
+              <div className="tabular-nums">
+                Showing {pageStart + 1}&ndash;{Math.min(pageStart + pageSize, filteredIndexed.length)} of{' '}
+                {filteredIndexed.length} {filteredIndexed.length === 1 ? 'entry' : 'entries'}
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-1.5">
+                  <span className="text-slate-500">Rows:</span>
+                  <select
+                    aria-label="Entries per page"
+                    value={pageSize}
+                    onChange={(e) => setPageSize(Number(e.target.value) as 25 | 50 | 100)}
+                    className="min-h-[32px] rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+                  >
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                    <option value={100}>100</option>
+                  </select>
+                </label>
+                {totalPages > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      className="min-h-[32px] rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap"
+                    >
+                      Previous
+                    </button>
+                    <span className="px-1.5 font-mono tabular-nums text-slate-600">
+                      {safePage} / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      className="min-h-[32px] rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 whitespace-nowrap"
+                    >
+                      Next
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -542,32 +621,32 @@ export function EntriesView({
                           {isExpanded && (
                             <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs space-y-2">
                               <div className="space-y-0.5 text-slate-600 border-b border-slate-200 pb-2">
-                                <div>
+                                <div className="break-all">
                                   <span className="font-medium text-slate-800">From:</span>{' '}
                                   <span className="font-mono">{log.from}</span>
                                 </div>
-                                <div>
+                                <div className="break-all">
                                   <span className="font-medium text-slate-800">To:</span>{' '}
                                   <span className="font-mono">{log.to}</span>
                                 </div>
                                 {log.replyTo && (
-                                  <div>
+                                  <div className="break-all">
                                     <span className="font-medium text-slate-800">Reply-To:</span>{' '}
                                     <span className="font-mono">{log.replyTo}</span>
                                   </div>
                                 )}
-                                <div>
+                                <div className="break-words">
                                   <span className="font-medium text-slate-800">Subject:</span>{' '}
                                   <span className="text-slate-900 font-medium">{log.subject}</span>
                                 </div>
                                 {log.messageId && (
-                                  <div className="truncate">
+                                  <div className="break-all">
                                     <span className="font-medium text-slate-800">Message-ID:</span>{' '}
                                     <span className="font-mono text-[11px]">{log.messageId}</span>
                                   </div>
                                 )}
                               </div>
-                              <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-800">
+                              <pre className="whitespace-pre-wrap break-words font-sans text-xs leading-relaxed text-slate-800">
                                 {log.body}
                               </pre>
                             </div>
@@ -580,7 +659,7 @@ export function EntriesView({
               )}
 
               <div className="mt-5 border-t border-slate-100 pt-4 text-xs text-slate-500 space-y-1">
-                <div>Source URL: {selectedEntry.sourceUrl}</div>
+                <div className="break-all">Source URL: {selectedEntry.sourceUrl}</div>
                 <div className="truncate">User Agent: {selectedEntry.userAgent}</div>
               </div>
             </aside>

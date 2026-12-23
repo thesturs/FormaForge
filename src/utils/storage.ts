@@ -6,6 +6,43 @@ const FORMS_KEY = 'formaforge_forms_v1';
 const ENTRIES_KEY = 'formaforge_entries_v1';
 const PLUGIN_CONFIG_KEY = 'formaforge_plugin_config_v1';
 
+const pendingWrites = new Map<string, { value: unknown; timer: ReturnType<typeof setTimeout> }>();
+let flushListenerAttached = false;
+
+function writeNow(key: string, value: unknown): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function flushPendingStorageWrites(): void {
+  for (const [key, entry] of pendingWrites.entries()) {
+    clearTimeout(entry.timer);
+    writeNow(key, entry.value);
+  }
+  pendingWrites.clear();
+}
+
+function scheduleStorageWrite(key: string, value: unknown, delayMs = 280): void {
+  if (typeof window === 'undefined') return;
+  if (!flushListenerAttached) {
+    flushListenerAttached = true;
+    window.addEventListener('pagehide', flushPendingStorageWrites);
+    window.addEventListener('beforeunload', flushPendingStorageWrites);
+  }
+  const existing = pendingWrites.get(key);
+  if (existing) {
+    clearTimeout(existing.timer);
+  }
+  const timer = setTimeout(() => {
+    pendingWrites.delete(key);
+    writeNow(key, value);
+  }, delayMs);
+  pendingWrites.set(key, { value, timer });
+}
+
 export function loadFormsFromStorage(): WordPressForm[] {
   try {
     const raw = window.localStorage.getItem(FORMS_KEY);
@@ -21,11 +58,7 @@ export function loadFormsFromStorage(): WordPressForm[] {
 }
 
 export function saveFormsToStorage(forms: WordPressForm[]): void {
-  try {
-    window.localStorage.setItem(FORMS_KEY, JSON.stringify(forms));
-  } catch {
-    // Ignore storage quota errors
-  }
+  scheduleStorageWrite(FORMS_KEY, forms);
 }
 
 export function loadEntriesFromStorage(): FormEntry[] {
@@ -43,11 +76,7 @@ export function loadEntriesFromStorage(): FormEntry[] {
 }
 
 export function saveEntriesToStorage(entries: FormEntry[]): void {
-  try {
-    window.localStorage.setItem(ENTRIES_KEY, JSON.stringify(entries));
-  } catch {
-    // Ignore storage quota errors
-  }
+  scheduleStorageWrite(ENTRIES_KEY, entries);
 }
 
 export function loadPluginConfigFromStorage(): PluginBundleConfig {
@@ -55,6 +84,7 @@ export function loadPluginConfigFromStorage(): PluginBundleConfig {
     const raw = window.localStorage.getItem(PLUGIN_CONFIG_KEY);
     if (!raw) return DEFAULT_PLUGIN_CONFIG;
     const parsed = JSON.parse(raw) as Partial<PluginBundleConfig>;
+    const isLegacyPreAntiSpam = !parsed.antiSpam;
     return {
       ...DEFAULT_PLUGIN_CONFIG,
       ...parsed,
@@ -64,12 +94,25 @@ export function loadPluginConfigFromStorage(): PluginBundleConfig {
         parsed.pluginVersion === '1.6.0' ||
         parsed.pluginVersion === '1.7.0' ||
         parsed.pluginVersion === '1.8.0' ||
+        parsed.pluginVersion === '1.9.0' ||
+        parsed.pluginVersion === '1.10.0' ||
+        parsed.pluginVersion === '1.10.1' ||
+        parsed.pluginVersion === '1.11.0' ||
+        parsed.pluginVersion === '1.12.0' ||
+        parsed.pluginVersion === '1.13.0' ||
+        parsed.pluginVersion === '1.13.1' ||
+        parsed.pluginVersion === '1.13.2' ||
         !parsed.pluginVersion
           ? DEFAULT_PLUGIN_CONFIG.pluginVersion
           : parsed.pluginVersion,
       recaptcha: {
         ...DEFAULT_PLUGIN_CONFIG.recaptcha,
         ...(parsed.recaptcha ?? {}),
+        ...(isLegacyPreAntiSpam ? { enabled: false } : {}),
+      },
+      antiSpam: {
+        ...DEFAULT_PLUGIN_CONFIG.antiSpam,
+        ...(parsed.antiSpam ?? {}),
       },
       mailer: {
         ...DEFAULT_PLUGIN_CONFIG.mailer,
@@ -83,6 +126,10 @@ export function loadPluginConfigFromStorage(): PluginBundleConfig {
           ...(parsed.mailer?.smtp ?? {}),
         },
       },
+      updater: {
+        ...DEFAULT_PLUGIN_CONFIG.updater,
+        ...(parsed.updater ?? {}),
+      },
     };
   } catch {
     return DEFAULT_PLUGIN_CONFIG;
@@ -90,11 +137,7 @@ export function loadPluginConfigFromStorage(): PluginBundleConfig {
 }
 
 export function savePluginConfigToStorage(config: PluginBundleConfig): void {
-  try {
-    window.localStorage.setItem(PLUGIN_CONFIG_KEY, JSON.stringify(config));
-  } catch {
-    // Ignore storage quota errors
-  }
+  scheduleStorageWrite(PLUGIN_CONFIG_KEY, config);
 }
 
 function escapeCsvCell(value: string): string {
@@ -125,6 +168,8 @@ export function buildEntriesCsv(entries: FormEntry[], form?: WordPressForm): str
     ...fieldIds.map((f) => f.label),
   ];
 
+  const fieldsById = form ? new Map(form.fields.map((fld) => [fld.id, fld])) : null;
+
   const rows = entries.map((entry) => [
     String(entry.entryNumber),
     entry.formTitle,
@@ -140,7 +185,7 @@ export function buildEntriesCsv(entries: FormEntry[], form?: WordPressForm): str
       : '—',
     typeof entry.calculatedTotal === 'number' ? entry.calculatedTotal.toFixed(2) : '',
     ...fieldIds.map((f) => {
-      const formField = form?.fields.find((fld) => fld.id === f.id);
+      const formField = fieldsById?.get(f.id);
       return normalizeStringValue(entry.values[f.id], formField);
     }),
   ]);

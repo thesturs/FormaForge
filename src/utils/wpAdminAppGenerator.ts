@@ -19,6 +19,8 @@ export function generateWpAdminAppJs(
   var NONCE = CFG.nonce || '';
   var PLUGIN_NAME = CFG.pluginName || ${JSON.stringify(pluginName)};
   var PLUGIN_VERSION = CFG.pluginVersion || ${JSON.stringify(pluginVersion)};
+  var PLUGINS_URL = CFG.pluginsUrl || '/wp-admin/plugins.php';
+  var CAN_UPDATE_PLUGINS = CFG.canUpdatePlugins !== false;
   var SHORTCODE_TAG = '${prefix}';
 
   var PALETTE_GROUPS = [
@@ -77,7 +79,7 @@ export function generateWpAdminAppJs(
     ['is', 'is'],
     ['is_not', 'is not'],
     ['contains', 'contains'],
-    ['not_contains', 'does not contain'],
+    ['starts_with', 'starts with'],
     ['greater_than', 'greater than'],
     ['less_than', 'less than'],
     ['is_empty', 'is empty'],
@@ -107,11 +109,14 @@ export function generateWpAdminAppJs(
     importJson: '',
     importResult: null,
     exportFormId: 'all',
+    antiSpam: null,
     recaptcha: null,
     mailer: null,
     mailLogs: [],
     testEmailTo: CFG.adminEmail || '',
     testEmailResult: null,
+    updater: null,
+    checkingUpdates: false,
   };
 
   function el(tag, attrs, children) {
@@ -251,10 +256,12 @@ export function generateWpAdminAppJs(
         progressIndicator: 'steps',
         labelPlacement: 'top',
         recaptcha: { mode: 'inherit' },
+        antiSpam: { challengeProvider: 'inherit' },
       },
       schema.settings || {}
     );
     if (!schema.settings.recaptcha) schema.settings.recaptcha = { mode: 'inherit' };
+    if (!schema.settings.antiSpam) schema.settings.antiSpam = { challengeProvider: 'inherit' };
     schema.confirmations = Array.isArray(schema.confirmations) ? schema.confirmations : [];
     schema.notifications = Array.isArray(schema.notifications) ? schema.notifications : [];
     schema.webhooks = Array.isArray(schema.webhooks) ? schema.webhooks : [];
@@ -390,9 +397,10 @@ export function generateWpAdminAppJs(
   function loadRecaptchaSettings() {
     state.loading = true;
     render();
-    return api('/settings/recaptcha')
-      .then(function (data) {
-        state.recaptcha = data;
+    return Promise.all([api('/settings/antispam'), api('/settings/recaptcha')])
+      .then(function (results) {
+        state.antiSpam = results[0];
+        state.recaptcha = results[1];
       })
       .catch(function (err) {
         setNotice('error', err.message);
@@ -420,6 +428,22 @@ export function generateWpAdminAppJs(
       });
   }
 
+  function loadUpdaterSettings() {
+    state.loading = true;
+    render();
+    return api('/settings/updater')
+      .then(function (data) {
+        state.updater = data;
+      })
+      .catch(function (err) {
+        setNotice('error', err.message);
+      })
+      .finally(function () {
+        state.loading = false;
+        render();
+      });
+  }
+
   function navigate(route) {
     state.route = route;
     state.notice = null;
@@ -435,6 +459,7 @@ export function generateWpAdminAppJs(
       else render();
     } else if (route === 'recaptcha') loadRecaptchaSettings();
     else if (route === 'mailer') loadMailerSettings();
+    else if (route === 'updates') loadUpdaterSettings();
     else render();
   }
 
@@ -492,8 +517,9 @@ export function generateWpAdminAppJs(
       ['builder', 'Form Builder'],
       ['entries', 'Entries Ledger'],
       ['import-export', 'Import / Export'],
-      ['recaptcha', 'Google reCAPTCHA'],
+      ['recaptcha', 'Anti-Spam'],
       ['mailer', 'Mailgun & SMTP'],
+      ['updates', 'Updates'],
     ];
     return el('div', { className: 'ffa-topbar' }, [
       el('div', { className: 'ffa-brand' }, [
@@ -957,10 +983,15 @@ export function generateWpAdminAppJs(
     var s = f.settings;
     var rc = s.recaptcha || { mode: 'inherit' };
     s.recaptcha = rc;
+    var as = s.antiSpam || { challengeProvider: 'inherit' };
+    s.antiSpam = as;
+    var th = s.theme || { preset: 'classic', labelStyle: s.labelPlacement === 'left' ? 'left' : 'top' };
+    s.theme = th;
 
     var tabs = [
       ['general', 'General'],
-      ['recaptcha', 'reCAPTCHA'],
+      ['theme', 'Theme'],
+      ['recaptcha', 'Anti-Spam'],
       ['confirmations', 'Confirmations'],
       ['notifications', 'Notifications'],
       ['webhooks', 'Webhooks'],
@@ -984,9 +1015,130 @@ export function generateWpAdminAppJs(
       if (s.limitEntries) {
         body.push(labeledInput('Maximum Entries', String(s.maxEntries || 100), function (v) { s.maxEntries = Number(v) || 0; state.dirty = true; }, false, 'number'));
       }
+    } else if (state.formSettingsTab === 'theme') {
+      body.push(
+        labeledSelect('Form Theme Preset', th.preset || 'classic', [
+          ['classic', 'Classic (Clean & Neutral)'],
+          ['card', 'Card Surface (Elevated)'],
+          ['minimal', 'Minimal (Borderless Underline)'],
+          ['dark', 'Dark Mode (High Contrast)'],
+          ['editorial', 'Editorial (Serif & Warm Stone)'],
+          ['bold', 'Bold (Strong Structural Borders)'],
+        ], function (v) {
+          th.preset = v;
+          state.dirty = true;
+          render();
+        }),
+        labeledSelect('Field Label Style', th.labelStyle || 'top', [
+          ['top', 'Above Field (Classic)'],
+          ['left', 'Left of Field (Horizontal)'],
+          ['floating_inside', 'Floating Inside (Filled Inner Top)'],
+          ['floating_notch', 'Floating on Border (Outlined Notch)'],
+        ], function (v) {
+          th.labelStyle = v;
+          if (v === 'top' || v === 'left') s.labelPlacement = v;
+          state.dirty = true;
+          render();
+        }),
+        labeledInput('Accent Color Override (#hex, optional)', th.accentColor || '', function (v) {
+          th.accentColor = v.trim();
+          state.dirty = true;
+        }),
+        labeledInput('Surface Background Override (#hex, optional)', th.surfaceColor || '', function (v) {
+          th.surfaceColor = v.trim();
+          state.dirty = true;
+        }),
+        labeledInput('Corner Radius Override (0-24px, blank = preset)', th.borderRadius !== undefined && th.borderRadius !== null ? String(th.borderRadius) : '', function (v) {
+          th.borderRadius = v === '' ? undefined : Math.min(24, Math.max(0, Number(v) || 0));
+          state.dirty = true;
+        }, false, 'number'),
+        labeledSelect('Input Style Override', th.inputStyle || '', [
+          ['', 'Use Preset Default'],
+          ['outlined', 'Outlined Box'],
+          ['filled', 'Filled Soft Surface'],
+          ['underline', 'Bottom Underline'],
+        ], function (v) {
+          th.inputStyle = v || undefined;
+          state.dirty = true;
+        }),
+        labeledSelect('Submit Button Style Override', th.buttonStyle || '', [
+          ['', 'Use Preset Default'],
+          ['solid', 'Solid Accent'],
+          ['outline', 'Outline Border'],
+          ['full', 'Full-Width Solid'],
+        ], function (v) {
+          th.buttonStyle = v || undefined;
+          state.dirty = true;
+        }),
+        el('button', {
+          type: 'button',
+          className: 'button button-small',
+          text: 'Reset Theme Overrides',
+          onClick: function () {
+            s.theme = { preset: th.preset || 'classic', labelStyle: 'top' };
+            state.dirty = true;
+            render();
+          },
+        })
+      );
     } else if (state.formSettingsTab === 'recaptcha') {
       body.push(
-        labeledSelect('Per-Form Google reCAPTCHA Scope', rc.mode || 'inherit', [
+        labeledSelect('Challenge Provider Override', as.challengeProvider || 'inherit', [
+          ['inherit', 'Inherit Global Plugin Setting'],
+          ['none', 'None (Zero-Friction Guards Only)'],
+          ['turnstile', 'Cloudflare Turnstile'],
+          ['hcaptcha', 'hCaptcha'],
+          ['math', 'Built-in Math Challenge (No Keys)'],
+        ], function (v) {
+          as.challengeProvider = v;
+          state.dirty = true;
+          render();
+        }),
+        labeledCheckbox('Hidden Honeypot Field', Boolean(s.honeypotEnabled), function (c) {
+          s.honeypotEnabled = c;
+          state.dirty = true;
+        }),
+        labeledSelect('Time-Trap Override', as.timeTrapEnabled === undefined ? 'inherit' : (as.timeTrapEnabled ? 'enabled' : 'disabled'), [
+          ['inherit', 'Inherit Global Default'],
+          ['enabled', 'Force Enabled'],
+          ['disabled', 'Disable on This Form'],
+        ], function (v) {
+          as.timeTrapEnabled = v === 'inherit' ? undefined : (v === 'enabled');
+          state.dirty = true;
+        }),
+        labeledSelect('Per-IP Rate Limit Override', as.rateLimitEnabled === undefined ? 'inherit' : (as.rateLimitEnabled ? 'enabled' : 'disabled'), [
+          ['inherit', 'Inherit Global Default'],
+          ['enabled', 'Force Enabled'],
+          ['disabled', 'Disable on This Form'],
+        ], function (v) {
+          as.rateLimitEnabled = v === 'inherit' ? undefined : (v === 'enabled');
+          state.dirty = true;
+        }),
+        labeledSelect('Block Disposable Emails', as.blockDisposableEmails === undefined ? 'inherit' : (as.blockDisposableEmails ? 'enabled' : 'disabled'), [
+          ['inherit', 'Inherit Global Default'],
+          ['enabled', 'Force Enabled'],
+          ['disabled', 'Disable on This Form'],
+        ], function (v) {
+          as.blockDisposableEmails = v === 'inherit' ? undefined : (v === 'enabled');
+          state.dirty = true;
+        }),
+        labeledSelect('Keyword & Link Filter', as.keywordBlocklistEnabled === undefined ? 'inherit' : (as.keywordBlocklistEnabled ? 'enabled' : 'disabled'), [
+          ['inherit', 'Inherit Global Default'],
+          ['enabled', 'Force Enabled'],
+          ['disabled', 'Disable on This Form'],
+        ], function (v) {
+          as.keywordBlocklistEnabled = v === 'inherit' ? undefined : (v === 'enabled');
+          state.dirty = true;
+        }),
+        labeledSelect('Akismet Native Filter', as.akismetEnabled === undefined ? 'inherit' : (as.akismetEnabled ? 'enabled' : 'disabled'), [
+          ['inherit', 'Inherit Global Default'],
+          ['enabled', 'Force Enabled'],
+          ['disabled', 'Disable on This Form'],
+        ], function (v) {
+          as.akismetEnabled = v === 'inherit' ? undefined : (v === 'enabled');
+          state.dirty = true;
+        }),
+        labeledSelect('Per-Form Google reCAPTCHA Scope (Optional)', rc.mode || 'inherit', [
           ['inherit', 'Inherit Global Plugin Default'],
           ['custom', 'Custom Per-Form Override'],
           ['disabled', 'Disabled on This Form'],
@@ -1622,49 +1774,146 @@ export function generateWpAdminAppJs(
 
   function renderRecaptchaView() {
     var rc = state.recaptcha;
-    if (!rc) return el('p', { className: 'ffa-muted', text: 'Loading Google reCAPTCHA settings...' });
+    var as = state.antiSpam;
+    if (!rc || !as) return el('p', { className: 'ffa-muted', text: 'Loading Anti-Spam & CAPTCHA settings...' });
 
-    return el('div', { className: 'ffa-card ffa-stack' }, [
-      el('h3', { text: 'Global Google reCAPTCHA Settings (v2 & v3)' }),
-      rc.using_constants
-        ? el('div', { className: 'ffa-rule-box', text: 'Keys are locked via wp-config.php constants (${constPrefix}_RECAPTCHA_SITE_KEY / ${constPrefix}_RECAPTCHA_SECRET_KEY).' })
-        : null,
-      labeledCheckbox('Enable Global Google reCAPTCHA Protection', Boolean(rc.enabled), function (c) { rc.enabled = c; render(); }),
-      el('div', { className: 'ffa-two-col' }, [
-        labeledSelect('Default Version', rc.version || 'v3', [
-          ['v3', 'reCAPTCHA v3 (Score-based)'],
-          ['v2_checkbox', 'reCAPTCHA v2 Checkbox'],
-          ['v2_invisible', 'reCAPTCHA v2 Invisible'],
-        ], function (v) { rc.version = v; render(); }),
-        labeledInput('v3 Score Threshold (0.1 - 0.9)', String(rc.score_threshold !== undefined ? rc.score_threshold : 0.5), function (v) { rc.score_threshold = Number(v) || 0.5; }, false, 'number'),
-        labeledSelect('Widget Theme', rc.theme || 'light', [['light', 'Light'], ['dark', 'Dark']], function (v) { rc.theme = v; }),
-        labeledSelect('Checkbox Size', rc.size || 'normal', [['normal', 'Normal'], ['compact', 'Compact']], function (v) { rc.size = v; }),
-        labeledSelect('Badge Position', rc.badge_position || 'bottomright', [['bottomright', 'Bottom Right'], ['bottomleft', 'Bottom Left'], ['inline', 'Inline']], function (v) { rc.badge_position = v; }),
-        labeledInput('Google Site Key', rc.site_key || '', function (v) { rc.site_key = v; }, Boolean(rc.using_constants)),
-        labeledInput(
-          rc.has_secret ? 'Google Secret Key (Saved — leave blank to keep current)' : 'Google Secret Key',
-          rc.secret_key_input || '',
-          function (v) { rc.secret_key_input = v; },
-          Boolean(rc.using_constants),
-          'password'
-        ),
+    return el('div', { className: 'ffa-stack' }, [
+      el('div', { className: 'ffa-card ffa-stack' }, [
+        el('h3', { text: 'Global Anti-Spam & Alternative Challenge Protection' }),
+        el('div', { className: 'ffa-two-col' }, [
+          labeledSelect('Active Challenge Provider', as.challenge_provider || 'none', [
+            ['none', 'None (Zero-Friction Guards Only)'],
+            ['turnstile', 'Cloudflare Turnstile'],
+            ['hcaptcha', 'hCaptcha'],
+            ['math', 'Built-in Math Challenge (No Keys)'],
+          ], function (v) { as.challenge_provider = v; render(); }),
+          as.challenge_provider === 'turnstile'
+            ? labeledSelect('Turnstile Mode', as.turnstile_mode || 'managed', [
+                ['managed', 'Managed'],
+                ['non-interactive', 'Non-Interactive'],
+                ['invisible', 'Invisible'],
+              ], function (v) { as.turnstile_mode = v; })
+            : null,
+          as.challenge_provider === 'turnstile'
+            ? labeledSelect('Turnstile Theme', as.turnstile_theme || 'auto', [
+                ['auto', 'Auto'],
+                ['light', 'Light'],
+                ['dark', 'Dark'],
+              ], function (v) { as.turnstile_theme = v; })
+            : null,
+          as.challenge_provider === 'turnstile'
+            ? labeledInput('Turnstile Site Key', as.turnstile_site_key || '', function (v) { as.turnstile_site_key = v; }, Boolean(as.turnstile_const))
+            : null,
+          as.challenge_provider === 'turnstile'
+            ? labeledInput(
+                as.has_turnstile_secret ? 'Turnstile Secret Key (Saved — leave blank to keep)' : 'Turnstile Secret Key',
+                as.turnstile_secret_input || '',
+                function (v) { as.turnstile_secret_input = v; },
+                Boolean(as.turnstile_const),
+                'password'
+              )
+            : null,
+          as.challenge_provider === 'hcaptcha'
+            ? labeledSelect('hCaptcha Theme', as.hcaptcha_theme || 'light', [['light', 'Light'], ['dark', 'Dark']], function (v) { as.hcaptcha_theme = v; })
+            : null,
+          as.challenge_provider === 'hcaptcha'
+            ? labeledSelect('hCaptcha Size', as.hcaptcha_size || 'normal', [['normal', 'Normal'], ['compact', 'Compact']], function (v) { as.hcaptcha_size = v; })
+            : null,
+          as.challenge_provider === 'hcaptcha'
+            ? labeledInput('hCaptcha Site Key', as.hcaptcha_site_key || '', function (v) { as.hcaptcha_site_key = v; }, Boolean(as.hcaptcha_const))
+            : null,
+          as.challenge_provider === 'hcaptcha'
+            ? labeledInput(
+                as.has_hcaptcha_secret ? 'hCaptcha Secret Key (Saved — leave blank to keep)' : 'hCaptcha Secret Key',
+                as.hcaptcha_secret_input || '',
+                function (v) { as.hcaptcha_secret_input = v; },
+                Boolean(as.hcaptcha_const),
+                'password'
+              )
+            : null,
+        ]),
+        el('div', { className: 'ffa-two-col' }, [
+          labeledCheckbox('Minimum Fill Time-Trap (Reject instant bots)', Boolean(as.time_trap_enabled), function (c) { as.time_trap_enabled = c; render(); }),
+          labeledInput('Minimum Fill Seconds (1-60)', String(as.min_submit_seconds || 3), function (v) { as.min_submit_seconds = Number(v) || 3; }, !as.time_trap_enabled, 'number'),
+          labeledCheckbox('Per-IP Submission Rate Limit', Boolean(as.rate_limit_enabled), function (c) { as.rate_limit_enabled = c; render(); }),
+          labeledInput('Max Submissions per Window', String(as.rate_limit_max || 5), function (v) { as.rate_limit_max = Number(v) || 5; }, !as.rate_limit_enabled, 'number'),
+          labeledInput('Rate Limit Window (Minutes)', String(as.rate_limit_window_minutes || 10), function (v) { as.rate_limit_window_minutes = Number(v) || 10; }, !as.rate_limit_enabled, 'number'),
+          labeledCheckbox('Block Disposable Email Domains', Boolean(as.block_disposable_emails), function (c) { as.block_disposable_emails = c; }),
+          labeledCheckbox('Keyword & Link Limit Filter', Boolean(as.keyword_blocklist_enabled), function (c) { as.keyword_blocklist_enabled = c; render(); }),
+          labeledInput('Max Links Allowed (0 = unlimited)', String(as.max_links_allowed !== undefined ? as.max_links_allowed : 2), function (v) { as.max_links_allowed = Number(v) || 0; }, !as.keyword_blocklist_enabled, 'number'),
+          labeledCheckbox(
+            as.akismet_active ? 'Akismet Native Filter (Plugin Detected)' : 'Akismet Native Filter (Install Akismet to activate)',
+            Boolean(as.akismet_enabled),
+            function (c) { as.akismet_enabled = c; }
+          ),
+        ]),
+        as.keyword_blocklist_enabled
+          ? labeledTextarea('Blocked Spam Keywords (comma-separated)', as.blocked_keywords || '', function (v) { as.blocked_keywords = v; })
+          : null,
+        el('div', { className: 'ffa-row' }, [
+          el('button', {
+            type: 'button',
+            className: 'button button-primary',
+            text: 'Save Anti-Spam Settings',
+            onClick: function () {
+              var payload = Object.assign({}, as);
+              if (as.turnstile_secret_input) payload.turnstile_secret_key = as.turnstile_secret_input;
+              if (as.hcaptcha_secret_input) payload.hcaptcha_secret_key = as.hcaptcha_secret_input;
+              api('/settings/antispam', { method: 'POST', body: payload })
+                .then(function (saved) {
+                  state.antiSpam = saved;
+                  setNotice('success', 'Global Anti-Spam protection settings saved.');
+                })
+                .catch(function (err) { setNotice('error', err.message); });
+            },
+          }),
+        ]),
       ]),
-      el('div', { className: 'ffa-row' }, [
-        el('button', {
-          type: 'button',
-          className: 'button button-primary',
-          text: 'Save reCAPTCHA Settings',
-          onClick: function () {
-            var payload = Object.assign({}, rc);
-            if (rc.secret_key_input) payload.secret_key = rc.secret_key_input;
-            api('/settings/recaptcha', { method: 'POST', body: payload })
-              .then(function (saved) {
-                state.recaptcha = saved;
-                setNotice('success', 'Global Google reCAPTCHA settings saved.');
-              })
-              .catch(function (err) { setNotice('error', err.message); });
-          },
-        }),
+
+      el('div', { className: 'ffa-card ffa-stack' }, [
+        el('h3', { text: 'Global Google reCAPTCHA Defaults (v2 & v3 — Optional)' }),
+        rc.using_constants
+          ? el('div', { className: 'ffa-rule-box', text: 'Keys are locked via wp-config.php constants (${constPrefix}_RECAPTCHA_SITE_KEY / ${constPrefix}_RECAPTCHA_SECRET_KEY).' })
+          : null,
+        labeledCheckbox('Enable Global Google reCAPTCHA Protection (Disabled by Default)', Boolean(rc.enabled), function (c) { rc.enabled = c; render(); }),
+        rc.enabled
+          ? el('div', { className: 'ffa-two-col' }, [
+              labeledSelect('Default Version', rc.version || 'v3', [
+                ['v3', 'reCAPTCHA v3 (Score-based)'],
+                ['v2_checkbox', 'reCAPTCHA v2 Checkbox'],
+                ['v2_invisible', 'reCAPTCHA v2 Invisible'],
+              ], function (v) { rc.version = v; render(); }),
+              labeledInput('v3 Score Threshold (0.1 - 0.9)', String(rc.score_threshold !== undefined ? rc.score_threshold : 0.5), function (v) { rc.score_threshold = Number(v) || 0.5; }, false, 'number'),
+              labeledSelect('Widget Theme', rc.theme || 'light', [['light', 'Light'], ['dark', 'Dark']], function (v) { rc.theme = v; }),
+              labeledSelect('Checkbox Size', rc.size || 'normal', [['normal', 'Normal'], ['compact', 'Compact']], function (v) { rc.size = v; }),
+              labeledSelect('Badge Position', rc.badge_position || 'bottomright', [['bottomright', 'Bottom Right'], ['bottomleft', 'Bottom Left'], ['inline', 'Inline']], function (v) { rc.badge_position = v; }),
+              labeledInput('Google Site Key', rc.site_key || '', function (v) { rc.site_key = v; }, Boolean(rc.using_constants)),
+              labeledInput(
+                rc.has_secret ? 'Google Secret Key (Saved — leave blank to keep current)' : 'Google Secret Key',
+                rc.secret_key_input || '',
+                function (v) { rc.secret_key_input = v; },
+                Boolean(rc.using_constants),
+                'password'
+              ),
+            ])
+          : el('p', { className: 'ffa-muted', text: 'Google reCAPTCHA is disabled globally. Enable above or use per-form overrides in Form Settings -> Anti-Spam.' }),
+        el('div', { className: 'ffa-row' }, [
+          el('button', {
+            type: 'button',
+            className: 'button button-primary',
+            text: 'Save Google reCAPTCHA Settings',
+            onClick: function () {
+              var payload = Object.assign({}, rc);
+              if (rc.secret_key_input) payload.secret_key = rc.secret_key_input;
+              api('/settings/recaptcha', { method: 'POST', body: payload })
+                .then(function (saved) {
+                  state.recaptcha = saved;
+                  setNotice('success', 'Global Google reCAPTCHA settings saved.');
+                })
+                .catch(function (err) { setNotice('error', err.message); });
+            },
+          }),
+        ]),
       ]),
     ]);
   }
@@ -1826,6 +2075,249 @@ export function generateWpAdminAppJs(
     ]);
   }
 
+  function normalizeDriveUrl(raw) {
+    var trimmed = String(raw || '').trim();
+    if (!trimmed) {
+      return { ok: true, url: '', converted: false };
+    }
+    var parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch (e) {
+      return { ok: false, error: 'Enter a valid HTTPS Google Drive link.' };
+    }
+    if (parsed.protocol !== 'https:') {
+      return { ok: false, error: 'Manifest URL must use HTTPS.' };
+    }
+    var host = parsed.hostname.toLowerCase();
+    if (
+      host !== 'drive.google.com' &&
+      host !== 'drive.usercontent.google.com' &&
+      host !== 'docs.google.com'
+    ) {
+      return {
+        ok: false,
+        error:
+          'Manifest URL must be hosted on drive.google.com, drive.usercontent.google.com, or docs.google.com.',
+      };
+    }
+    if (/\\/folders(?:\\/|$)/i.test(parsed.pathname)) {
+      return {
+        ok: false,
+        error: 'Paste a Google Drive manifest file link, not a folder link.',
+      };
+    }
+    var fileId = '';
+    var pathMatch = parsed.pathname.match(/\\/(?:file\\/)?d\\/([A-Za-z0-9_-]{10,128})(?:\\/|$)/);
+    if (pathMatch && pathMatch[1]) {
+      fileId = pathMatch[1];
+    } else {
+      var qId = parsed.searchParams.get('id');
+      if (qId && /^[A-Za-z0-9_-]{10,128}$/.test(qId)) {
+        fileId = qId;
+      }
+    }
+    if (!fileId) {
+      return {
+        ok: false,
+        error: 'Could not find a Google Drive file ID in this link.',
+      };
+    }
+    var canonical =
+      'https://drive.google.com/uc?export=download&id=' +
+      encodeURIComponent(fileId);
+    return { ok: true, url: canonical, converted: canonical !== trimmed };
+  }
+
+  function renderUpdatesView() {
+    var u = state.updater;
+    if (!u) return el('p', { className: 'ffa-muted', text: 'Loading Google Drive update settings...' });
+
+    var statusText = u.error
+      ? 'Check error: ' + u.error
+      : u.update_available
+        ? 'Update available: v' + u.remote_version + ' (installed v' + (u.current_version || PLUGIN_VERSION) + ')'
+        : u.remote_version
+          ? 'Up to date (installed v' + (u.current_version || PLUGIN_VERSION) + ' · latest v' + u.remote_version + ')'
+          : u.manifest_url
+            ? 'Ready — click "Check for Updates Now" to query your Google Drive manifest.'
+            : 'No Google Drive manifest URL configured yet. Publish a release from FormaForge Studio to generate one.';
+
+    function applyNormalizedManifest(rawVal) {
+      var res = normalizeDriveUrl(rawVal);
+      if (!res.ok) {
+        setNotice('error', res.error);
+        return false;
+      }
+      u.manifest_url = res.url;
+      if (res.converted) {
+        setNotice('success', 'Converted Google Drive share link to direct download URL.');
+      }
+      return true;
+    }
+
+    return el('div', { className: 'ffa-stack' }, [
+      el('div', { className: 'ffa-card ffa-stack' }, [
+        el('div', { className: 'ffa-canvas-head' }, [
+          el('h3', { text: 'Google Drive Release Feed & Auto-Updates' }),
+          el('a', {
+            href: PLUGINS_URL,
+            className: 'button button-small',
+            text: 'Open WordPress Plugins Page',
+          }),
+        ]),
+        el('p', {
+          className: 'ffa-muted',
+          text: 'Connects WordPress to your FormaForge Google Drive release manifest. Paste any standard Google Drive share link to auto-convert it to a direct download HTTPS URL.',
+        }),
+        u.using_constant
+          ? el('div', {
+              className: 'ffa-rule-box',
+              text: 'Manifest URL is locked via wp-config.php constant (${constPrefix}_UPDATE_MANIFEST_URL).',
+            })
+          : null,
+        el('div', { className: 'ffa-rule-box' }, [
+          el('dl', { className: 'ffa-dl' }, [
+            el('dt', { text: 'Installed Version' }),
+            el('dd', { className: 'ffa-mono', text: 'v' + (u.current_version || PLUGIN_VERSION) }),
+            el('dt', { text: 'Feed Status' }),
+            el('dd', { text: statusText }),
+            el('dt', { text: 'Last Checked' }),
+            el('dd', { className: 'ffa-mono', text: u.checked_at || 'Not checked yet' }),
+            u.sha256 ? el('dt', { text: 'Release SHA-256' }) : null,
+            u.sha256 ? el('dd', { className: 'ffa-mono', text: u.sha256 }) : null,
+          ]),
+        ]),
+        el('div', { className: 'ffa-field-group' }, [
+          el('div', { className: 'ffa-canvas-head' }, [
+            el('label', {
+              className: 'ffa-label',
+              for: 'ffa-updater-manifest-url',
+              text: 'Google Drive Update Manifest URL (HTTPS)',
+            }),
+            !u.using_constant &&
+            u.bundled_manifest_url &&
+            u.manifest_url !== u.bundled_manifest_url
+              ? el('button', {
+                  type: 'button',
+                  className: 'button button-link',
+                  text: 'Restore Bundled URL',
+                  onClick: function () {
+                    u.manifest_url = u.bundled_manifest_url;
+                    setNotice(
+                      'success',
+                      'Restored bundled Google Drive manifest URL. Click Save Update Settings to persist.'
+                    );
+                  },
+                })
+              : null,
+          ]),
+          el('input', {
+            id: 'ffa-updater-manifest-url',
+            type: 'url',
+            className: 'ffa-input ffa-mono',
+            value: u.manifest_url || '',
+            disabled: Boolean(u.using_constant),
+            placeholder: 'https://drive.google.com/file/d/.../view?usp=sharing',
+            onInput: function (e) {
+              u.manifest_url = e.target.value;
+            },
+            onPaste: function (e) {
+              if (u.using_constant) return;
+              var pasted =
+                e.clipboardData && e.clipboardData.getData
+                  ? e.clipboardData.getData('text')
+                  : '';
+              if (pasted) {
+                e.preventDefault();
+                applyNormalizedManifest(pasted);
+              }
+            },
+            onBlur: function (e) {
+              if (u.using_constant) return;
+              var val = String(e.target.value || '').trim();
+              if (!val) return;
+              var res = normalizeDriveUrl(val);
+              if (res.ok && res.converted) {
+                u.manifest_url = res.url;
+                setNotice(
+                  'success',
+                  'Converted Google Drive share link to direct download URL.'
+                );
+              }
+            },
+          }),
+        ]),
+        el('div', { className: 'ffa-row' }, [
+          labeledCheckbox('Enable automatic update checks (6-hour transient cache)', Boolean(u.enabled), function (c) { u.enabled = c; }),
+          labeledCheckbox('Require SHA-256 checksum verification before installing updates', Boolean(u.verify_sha256), function (c) { u.verify_sha256 = c; }),
+        ]),
+        el('div', { className: 'ffa-row' }, [
+          el('button', {
+            type: 'button',
+            className: 'button button-primary',
+            text: 'Save Update Settings',
+            onClick: function () {
+              if (!u.using_constant && !applyNormalizedManifest(u.manifest_url || '')) {
+                return;
+              }
+              api('/settings/updater', {
+                method: 'POST',
+                body: {
+                  enabled: Boolean(u.enabled),
+                  manifest_url: u.manifest_url || '',
+                  verify_sha256: Boolean(u.verify_sha256),
+                },
+              })
+                .then(function (saved) {
+                  state.updater = saved;
+                  setNotice(
+                    'success',
+                    saved.converted
+                      ? 'Converted Google Drive share link and saved plugin update settings.'
+                      : 'Plugin update settings saved.'
+                  );
+                })
+                .catch(function (err) { setNotice('error', err.message); });
+            },
+          }),
+          el('button', {
+            type: 'button',
+            className: 'button',
+            disabled: !CAN_UPDATE_PLUGINS || state.checkingUpdates,
+            text: state.checkingUpdates ? 'Checking Google Drive...' : 'Check for Updates Now',
+            onClick: function () {
+              state.checkingUpdates = true;
+              render();
+              api('/updater/check', { method: 'POST' })
+                .then(function (res) {
+                  state.updater = res;
+                  if (res.error) {
+                    setNotice('error', 'Update check failed: ' + res.error);
+                  } else if (res.update_available) {
+                    setNotice('success', 'Version ' + res.remote_version + ' is available. Open Plugins -> Installed Plugins to update.');
+                  } else {
+                    setNotice('success', 'Checked Google Drive manifest: you are running the latest version (v' + (res.current_version || PLUGIN_VERSION) + ').');
+                  }
+                })
+                .catch(function (err) { setNotice('error', err.message); })
+                .finally(function () {
+                  state.checkingUpdates = false;
+                  render();
+                });
+            },
+          }),
+        ]),
+      ]),
+      u.changelog
+        ? el('div', { className: 'ffa-card ffa-stack' }, [
+            el('h3', { text: 'Latest Remote Release Notes (' + (u.remote_version ? 'v' + u.remote_version : 'Manifest') + ')' }),
+            el('p', { text: u.changelog }),
+          ])
+        : null,
+    ]);
+  }
+
   function labeledInput(label, value, onInput, disabled, type) {
     return el('label', { className: 'ffa-field-group' }, [
       el('span', { className: 'ffa-label', text: label }),
@@ -1891,6 +2383,7 @@ export function generateWpAdminAppJs(
     else if (state.route === 'import-export') viewEl = renderImportExportView();
     else if (state.route === 'recaptcha') viewEl = renderRecaptchaView();
     else if (state.route === 'mailer') viewEl = renderMailerView();
+    else if (state.route === 'updates') viewEl = renderUpdatesView();
 
     root.appendChild(
       el('div', { className: 'ffa-shell' }, [
@@ -1936,6 +2429,7 @@ export function generateWpAdminAppCss(): string {
 .ffa-field-group { display: flex; flex-direction: column; gap: 4px; }
 .ffa-label { font-size: 12px; font-weight: 600; color: #1d2327; }
 .ffa-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.ffa-table { display: block; width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .ffa-table td, .ffa-table th { vertical-align: middle; }
 .ffa-table tr.is-selected { background: #f0f6fc !important; }
 .ffa-title-btn, .ffa-link-btn { background: none; border: 0; color: #2271b1; cursor: pointer; font-weight: 600; padding: 2px 4px; font-size: 13px; }
@@ -1948,22 +2442,22 @@ export function generateWpAdminAppCss(): string {
 .ffa-palette-group { margin-top: 10px; }
 .ffa-palette-title { font-size: 11px; font-weight: 600; color: #646970; margin-bottom: 6px; }
 .ffa-palette-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.ffa-palette-btn { text-align: left; background: #f6f7f7; border: 1px solid #dcdcde; border-radius: 4px; padding: 6px 8px; font-size: 12px; cursor: pointer; color: #1d2327; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ffa-palette-btn { text-align: left; background: #f6f7f7; border: 1px solid #dcdcde; border-radius: 4px; padding: 7px 8px; min-height: 36px; font-size: 12px; cursor: pointer; color: #1d2327; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ffa-palette-btn:hover { background: #f0f6fc; border-color: #2271b1; }
-.ffa-canvas-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.ffa-canvas-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
 .ffa-canvas-grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 10px; }
-.ffa-field-card { border: 1px solid #dcdcde; border-radius: 6px; padding: 10px 12px; cursor: pointer; background: #fff; }
+.ffa-field-card { border: 1px solid #dcdcde; border-radius: 6px; padding: 10px 12px; cursor: pointer; background: #fff; min-width: 0; }
 .ffa-field-card.is-full { grid-column: span 12; }
 .ffa-field-card.is-half { grid-column: span 6; }
 .ffa-field-card.is-third { grid-column: span 4; }
 .ffa-field-card.is-selected { border-color: #2271b1; background: #f0f6fc; }
 .ffa-field-meta { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
 .ffa-field-btns { display: flex; gap: 4px; }
-.ffa-mini-btn { border: 1px solid #c3c4c7; background: #fff; border-radius: 3px; padding: 1px 6px; font-size: 11px; cursor: pointer; }
+.ffa-mini-btn { border: 1px solid #c3c4c7; background: #fff; border-radius: 3px; padding: 4px 8px; min-height: 28px; font-size: 11px; cursor: pointer; }
 .ffa-field-label { font-weight: 600; font-size: 13px; }
 .ffa-field-note { margin-top: 4px; font-size: 11px; color: #2271b1; }
 .ffa-subtabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid #dcdcde; padding-bottom: 8px; margin-bottom: 10px; }
-.ffa-subtab { border: 1px solid transparent; background: #f6f7f7; border-radius: 4px; padding: 5px 9px; font-size: 12px; cursor: pointer; color: #2c3338; }
+.ffa-subtab { border: 1px solid transparent; background: #f6f7f7; border-radius: 4px; padding: 6px 10px; min-height: 34px; font-size: 12px; cursor: pointer; color: #2c3338; }
 .ffa-subtab.is-active { background: #2271b1; color: #fff; }
 .ffa-choice-card { display: grid; grid-template-columns: 1fr 1fr 74px auto; gap: 6px; align-items: center; }
 .ffa-rule-box { border: 1px solid #dcdcde; border-radius: 6px; padding: 10px; background: #f9f9f9; display: flex; flex-direction: column; gap: 8px; }
@@ -1975,6 +2469,7 @@ export function generateWpAdminAppCss(): string {
 .ffa-repeater-table { margin-top: 4px; font-size: 12px; }
 .ffa-repeater-table th, .ffa-repeater-table td { padding: 4px 6px !important; }
 @media (max-width: 1100px) { .ffa-builder-grid { grid-template-columns: 1fr; } .ffa-entries-grid, .ffa-two-col { grid-template-columns: 1fr; } }
-@media (max-width: 640px) { .ffa-field-card.is-half, .ffa-field-card.is-third { grid-column: span 12; } }
+@media (max-width: 782px) { .ffa-shell { margin: 12px 12px 24px 0; } .ffa-tab { min-height: 38px; padding: 8px 12px; } .ffa-mini-btn { min-height: 34px; padding: 5px 9px; } }
+@media (max-width: 640px) { .ffa-field-card.is-half, .ffa-field-card.is-third { grid-column: span 12; } .ffa-toolbar .ffa-input, .ffa-toolbar .ffa-select { min-width: 0; width: 100%; } .ffa-dl { grid-template-columns: 1fr; } .ffa-choice-card { grid-template-columns: 1fr 1fr; } }
 `;
 }

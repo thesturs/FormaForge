@@ -1,7 +1,7 @@
 import type { FormEntry, PluginBundleConfig, WordPressForm } from '../types/forms';
 
-export const APP_VERSION = '1.9.0';
-export const WP_PLUGIN_VERSION = '1.9.0';
+export const APP_VERSION = '1.13.3';
+export const WP_PLUGIN_VERSION = '1.13.3';
 export const WP_TESTED_UP_TO = '6.8';
 export const WP_REQUIRES_PHP = '8.0';
 
@@ -18,13 +18,31 @@ export const DEFAULT_PLUGIN_CONFIG: PluginBundleConfig = {
   enableImporters: true,
   enableHoneypot: true,
   recaptcha: {
-    enabled: true,
+    enabled: false,
     version: 'v3',
     scoreThreshold: 0.5,
     theme: 'light',
     size: 'normal',
     badgePosition: 'bottomright',
     credentialMode: 'wp_admin',
+  },
+  antiSpam: {
+    challengeProvider: 'none',
+    turnstileMode: 'managed',
+    turnstileTheme: 'auto',
+    hcaptchaTheme: 'light',
+    hcaptchaSize: 'normal',
+    credentialMode: 'wp_admin',
+    timeTrapEnabled: true,
+    minSubmitSeconds: 3,
+    rateLimitEnabled: true,
+    rateLimitMax: 5,
+    rateLimitWindowMinutes: 10,
+    keywordBlocklistEnabled: false,
+    blockedKeywords: 'viagra, casino, crypto airdrop, seo backlinks',
+    blockDisposableEmails: true,
+    maxLinksAllowed: 2,
+    akismetEnabled: false,
   },
   mailer: {
     provider: 'mailgun',
@@ -48,6 +66,19 @@ export const DEFAULT_PLUGIN_CONFIG: PluginBundleConfig = {
       username: 'postmaster@mg.example.com',
       autoTls: true,
     },
+  },
+  updater: {
+    enabled: true,
+    driveFolderId: '',
+    driveFolderName: '',
+    manifestFileId: '',
+    manifestUrl: '',
+    manualManifestOverride: false,
+    latestZipFileId: '',
+    keepVersionedArchives: true,
+    verifySha256: true,
+    releaseNotes:
+      'Fixes a WordPress Block Editor ServerSideRender error ("Invalid attribute: bcConditionId is not a valid property of Object") when third-party block plugins inject client-only attributes by filtering unregistered attributes on /wp/v2/block-renderer/formaforge/form before REST validation.',
   },
 };
 
@@ -195,6 +226,10 @@ export const SEED_FORMS: WordPressForm[] = [
       labelPlacement: 'top',
       recaptcha: {
         mode: 'inherit',
+      },
+      theme: {
+        preset: 'classic',
+        labelStyle: 'top',
       },
     },
     confirmations: [
@@ -349,6 +384,10 @@ export const SEED_FORMS: WordPressForm[] = [
       maxEntries: 80,
       progressIndicator: 'bar',
       labelPlacement: 'top',
+      theme: {
+        preset: 'card',
+        labelStyle: 'floating_notch',
+      },
     },
     confirmations: [
       {
@@ -450,6 +489,11 @@ export const SEED_FORMS: WordPressForm[] = [
         version: 'v2_checkbox',
         theme: 'light',
         size: 'normal',
+      },
+      theme: {
+        preset: 'editorial',
+        labelStyle: 'floating_inside',
+        inputStyle: 'filled',
       },
     },
     confirmations: [

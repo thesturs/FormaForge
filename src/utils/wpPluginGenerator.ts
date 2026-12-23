@@ -1,9 +1,9 @@
-import JSZip from 'jszip';
 import type {
   GeneratedPluginFile,
   PluginBundleConfig,
   WordPressForm,
 } from '../types/forms';
+import { minifyCss, minifyJs } from './assetMinifier';
 import {
   generateWpAdminAppCss,
   generateWpAdminAppJs,
@@ -17,6 +17,16 @@ import {
   generateWpFrontendJs,
 } from './wpFrontendRuntimeGenerator';
 
+export function estimateWordPressPluginFileCount(
+  config: PluginBundleConfig
+): number {
+  let count = 16; // Core PHP modules (including FF_Cache & FF_Updater) + admin/frontend JS/CSS + readme.txt
+  if (config.enableImporters) count += 1;
+  if (config.enableGutenbergBlock) count += 5;
+  if (config.includeWorkspaceForms) count += 1;
+  return count;
+}
+
 function sanitizeSlug(slug: string): string {
   const cleaned = slug
     .toLowerCase()
@@ -24,6 +34,12 @@ function sanitizeSlug(slug: string): string {
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
   return cleaned || 'formaforge';
+}
+
+function phpSingleQuoteEscape(value: string): string {
+  return String(value ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'");
 }
 
 export function generateWordPressPluginFiles(
@@ -34,7 +50,14 @@ export function generateWordPressPluginFiles(
   const prefix = slug.replace(/-/g, '_');
   const constPrefix = prefix.toUpperCase();
   const rc = config.recaptcha;
+  const spam = config.antiSpam;
   const mail = config.mailer;
+  const upd = config.updater || {
+    enabled: true,
+    manifestUrl: '',
+    verifySha256: true,
+    keepVersionedArchives: true,
+  };
 
   const files: GeneratedPluginFile[] = [];
 
@@ -42,12 +65,13 @@ export function generateWordPressPluginFiles(
   files.push({
     path: `${slug}/${slug}.php`,
     language: 'php',
-    description: 'Main WordPress plugin header, hooks, activation lifecycle, and module loader (Google reCAPTCHA v2/v3 + Mailgun & SMTP mailer).',
+    description: 'Main WordPress plugin header (with Update URI), hooks, activation lifecycle, and module loader (Anti-Spam Suite, optional Google reCAPTCHA v2/v3, Mailgun & SMTP mailer, native Google Drive auto-updater).',
     content: `<?php
 /**
  * Plugin Name:       ${config.pluginName}
  * Plugin URI:        https://formaforge.dev
- * Description:       Complete WordPress form builder with multi-page forms, conditional logic, live calculations, Google reCAPTCHA v2/v3, Mailgun & SMTP delivery, entries ledger, webhooks, and seamless Gravity Forms, WPForms & Forminator importers.
+ * Update URI:        https://drive.google.com/${slug}-updates
+ * Description:       Complete WordPress form builder with multi-page forms, conditional logic, live calculations, privacy-first Anti-Spam Suite (Turnstile, hCaptcha, Math Challenge, Time-Trap, Rate Limiting, Disposable Email & Keyword Filters, Akismet, optional reCAPTCHA v2/v3), Mailgun & SMTP delivery, entries ledger, webhooks, native Google Drive auto-updates, and seamless Gravity Forms, WPForms & Forminator importers.
  * Version:           ${config.pluginVersion}
  * Requires at least: 6.4
  * Tested up to:      ${config.testedUpTo}
@@ -62,10 +86,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 define( '${constPrefix}_VERSION', '${config.pluginVersion}' );
+define( '${constPrefix}_PLUGIN_FILE', __FILE__ );
+define( '${constPrefix}_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );
 define( '${constPrefix}_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( '${constPrefix}_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 
+require_once ${constPrefix}_PLUGIN_DIR . 'includes/class-ff-cache.php';
 require_once ${constPrefix}_PLUGIN_DIR . 'includes/class-ff-activator.php';
+require_once ${constPrefix}_PLUGIN_DIR . 'includes/class-ff-antispam.php';
 require_once ${constPrefix}_PLUGIN_DIR . 'includes/class-ff-recaptcha.php';
 require_once ${constPrefix}_PLUGIN_DIR . 'includes/class-ff-mailer.php';
 require_once ${constPrefix}_PLUGIN_DIR . 'includes/class-ff-renderer.php';
@@ -73,18 +101,97 @@ require_once ${constPrefix}_PLUGIN_DIR . 'includes/class-ff-submissions.php';
 ${config.enableImporters ? `require_once ${constPrefix}_PLUGIN_DIR . 'includes/class-ff-importers.php';` : ''}
 require_once ${constPrefix}_PLUGIN_DIR . 'includes/class-ff-rest-api.php';
 require_once ${constPrefix}_PLUGIN_DIR . 'includes/class-ff-admin.php';
+require_once ${constPrefix}_PLUGIN_DIR . 'includes/class-ff-updater.php';
 
 register_activation_hook( __FILE__, array( 'FF_Activator', 'activate' ) );
 
 add_action( 'plugins_loaded', function () {
+\tFF_AntiSpam::init();
 \tFF_Recaptcha::init();
 \tFF_Mailer::init();
 \tFF_Renderer::init();
 \tFF_Submissions::init();
 \tFF_Admin::init();
 \tFF_Rest_Api::init();
-${config.enableGutenbergBlock ? "\tadd_action( 'init', function() { register_block_type( " + constPrefix + "_PLUGIN_DIR . 'blocks/form-block' ); } );" : ''}
+\tif ( is_admin() || wp_doing_cron() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
+\t\tFF_Updater::init();
+\t}
+${
+  config.enableGutenbergBlock
+    ? `\tadd_action( 'init', function() {\n\t\tregister_block_type( ${constPrefix}_PLUGIN_DIR . 'blocks/form-block' );\n\t} );\n\tadd_filter(\n\t\t'rest_pre_dispatch',\n\t\tfunction ( $result, $server, $request ) {\n\t\t\tif ( ! ( $request instanceof WP_REST_Request ) ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\tif ( '/wp/v2/block-renderer/${slug}/form' !== untrailingslashit( (string) $request->get_route() ) ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\t$attrs = $request->get_param( 'attributes' );\n\t\t\tif ( ! is_array( $attrs ) || empty( $attrs ) ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\t$block_type = WP_Block_Type_Registry::get_instance()->get_registered( '${slug}/form' );\n\t\t\tif ( ! $block_type ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\t$allowed = $block_type->get_attributes();\n\t\t\tif ( ! is_array( $allowed ) ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\t$filtered = array_intersect_key( $attrs, $allowed );\n\t\t\tif ( count( $filtered ) !== count( $attrs ) ) {\n\t\t\t\t$request->set_param( 'attributes', $filtered );\n\t\t\t}\n\t\t\treturn $result;\n\t\t},\n\t\t10,\n\t\t3\n\t);`
+    : ''
+}
 } );
+`,
+  });
+
+  // 1b. WordPress Object Cache Layer (FF_Cache)
+  files.push({
+    path: `${slug}/includes/class-ff-cache.php`,
+    language: 'php',
+    description: 'WordPress Object Cache layer (wp_cache_get/set/delete) for decoded form schemas and plugin settings with deterministic invalidation.',
+    content: `<?php
+if ( ! defined( 'ABSPATH' ) ) {
+\texit;
+}
+
+class FF_Cache {
+\tconst GROUP = '${prefix}';
+\tconst TTL   = 300;
+
+\tpublic static function get_form( int $form_id, bool $active_only = false ): ?array {
+\t\tif ( $form_id <= 0 ) {
+\t\t\treturn null;
+\t\t}
+\t\t$key    = ( $active_only ? 'form_active_' : 'form_' ) . $form_id;
+\t\t$found  = false;
+\t\t$cached = wp_cache_get( $key, self::GROUP, false, $found );
+\t\tif ( $found ) {
+\t\t\treturn is_array( $cached ) ? $cached : null;
+\t\t}
+
+\t\tglobal $wpdb;
+\t\t$table = $wpdb->prefix . '${prefix}_forms';
+\t\t$sql   = $active_only
+\t\t\t? $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d AND status = 'active'", $form_id )
+\t\t\t: $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d", $form_id );
+\t\t$row   = $wpdb->get_row( $sql, ARRAY_A );
+\t\tif ( ! $row ) {
+\t\t\twp_cache_set( $key, false, self::GROUP, 60 );
+\t\t\treturn null;
+\t\t}
+
+\t\t$decoded       = json_decode( (string) $row['schema_json'], true );
+\t\t$row['schema'] = is_array( $decoded ) ? $decoded : array();
+\t\twp_cache_set( $key, $row, self::GROUP, self::TTL );
+\t\treturn $row;
+\t}
+
+\tpublic static function invalidate_form( int $form_id ): void {
+\t\tif ( $form_id <= 0 ) {
+\t\t\treturn;
+\t\t}
+\t\twp_cache_delete( 'form_' . $form_id, self::GROUP );
+\t\twp_cache_delete( 'form_active_' . $form_id, self::GROUP );
+\t}
+
+\tpublic static function get_option_cached( string $option_name, array $defaults = array() ): array {
+\t\t$key    = 'opt_' . $option_name;
+\t\t$found  = false;
+\t\t$cached = wp_cache_get( $key, self::GROUP, false, $found );
+\t\tif ( $found && is_array( $cached ) ) {
+\t\t\treturn $cached;
+\t\t}
+\t\t$saved = get_option( $option_name, array() );
+\t\t$out   = wp_parse_args( is_array( $saved ) ? $saved : array(), $defaults );
+\t\twp_cache_set( $key, $out, self::GROUP, self::TTL );
+\t\treturn $out;
+\t}
+
+\tpublic static function invalidate_option( string $option_name ): void {
+\t\twp_cache_delete( 'opt_' . $option_name, self::GROUP );
+\t}
+}
 `,
   });
 
@@ -92,7 +199,7 @@ ${config.enableGutenbergBlock ? "\tadd_action( 'init', function() { register_blo
   files.push({
     path: `${slug}/includes/class-ff-activator.php`,
     language: 'php',
-    description: 'Creates custom wpdb tables for forms & entries, seeds global reCAPTCHA defaults, and installs bundled Studio forms.',
+    description: 'Creates custom wpdb tables with composite SQL indexes for forms, entries & mail logs, seeds defaults, and installs bundled Studio forms.',
     content: `<?php
 if ( ! defined( 'ABSPATH' ) ) {
 \texit;
@@ -118,7 +225,8 @@ class FF_Activator {
 \t\t\tcreated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 \t\t\tupdated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
 \t\t\tPRIMARY KEY (id),
-\t\t\tKEY status (status)
+\t\t\tKEY status (status),
+\t\t\tKEY status_updated (status, updated_at)
 \t\t) {$charset};";
 
 \t\t$sql_entries = "CREATE TABLE {$entries_table} (
@@ -134,7 +242,9 @@ class FF_Activator {
 \t\t\tcreated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 \t\t\tPRIMARY KEY (id),
 \t\t\tKEY form_id (form_id),
-\t\t\tKEY status (status)
+\t\t\tKEY status (status),
+\t\t\tKEY form_status_created (form_id, status, created_at),
+\t\t\tKEY starred_created (is_starred, created_at)
 \t\t) {$charset};";
 
 \t\t$sql_mail_logs = "CREATE TABLE {$mail_logs_table} (
@@ -152,7 +262,9 @@ class FF_Activator {
 \t\t\tsent_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 \t\t\tPRIMARY KEY (id),
 \t\t\tKEY entry_id (entry_id),
-\t\t\tKEY status (status)
+\t\t\tKEY status (status),
+\t\t\tKEY entry_sent (entry_id, sent_at),
+\t\t\tKEY form_status_sent (form_id, status, sent_at)
 \t\t) {$charset};";
 
 \t\tdbDelta( $sql_forms );
@@ -160,6 +272,33 @@ class FF_Activator {
 \t\tdbDelta( $sql_mail_logs );
 
 \t\tupdate_option( '${prefix}_db_version', ${constPrefix}_VERSION );
+
+\t\tif ( false === get_option( '${prefix}_antispam_settings' ) ) {
+\t\t\tadd_option(
+\t\t\t\t'${prefix}_antispam_settings',
+\t\t\t\tarray(
+\t\t\t\t\t'challenge_provider'        => '${spam.challengeProvider}',
+\t\t\t\t\t'turnstile_mode'            => '${spam.turnstileMode}',
+\t\t\t\t\t'turnstile_theme'           => '${spam.turnstileTheme}',
+\t\t\t\t\t'turnstile_site_key'        => '',
+\t\t\t\t\t'turnstile_secret_key'      => '',
+\t\t\t\t\t'hcaptcha_theme'            => '${spam.hcaptchaTheme}',
+\t\t\t\t\t'hcaptcha_size'             => '${spam.hcaptchaSize}',
+\t\t\t\t\t'hcaptcha_site_key'         => '',
+\t\t\t\t\t'hcaptcha_secret_key'       => '',
+\t\t\t\t\t'time_trap_enabled'         => ${spam.timeTrapEnabled ? 'true' : 'false'},
+\t\t\t\t\t'min_submit_seconds'        => ${spam.minSubmitSeconds},
+\t\t\t\t\t'rate_limit_enabled'        => ${spam.rateLimitEnabled ? 'true' : 'false'},
+\t\t\t\t\t'rate_limit_max'            => ${spam.rateLimitMax},
+\t\t\t\t\t'rate_limit_window_minutes' => ${spam.rateLimitWindowMinutes},
+\t\t\t\t\t'keyword_blocklist_enabled' => ${spam.keywordBlocklistEnabled ? 'true' : 'false'},
+\t\t\t\t\t'blocked_keywords'          => '${phpSingleQuoteEscape(spam.blockedKeywords)}',
+\t\t\t\t\t'block_disposable_emails'   => ${spam.blockDisposableEmails ? 'true' : 'false'},
+\t\t\t\t\t'max_links_allowed'         => ${spam.maxLinksAllowed},
+\t\t\t\t\t'akismet_enabled'           => ${spam.akismetEnabled ? 'true' : 'false'},
+\t\t\t\t)
+\t\t\t);
+\t\t}
 
 \t\tif ( false === get_option( '${prefix}_recaptcha_settings' ) ) {
 \t\t\tadd_option(
@@ -182,23 +321,34 @@ class FF_Activator {
 \t\t\t\t'${prefix}_mailer_settings',
 \t\t\t\tarray(
 \t\t\t\t\t'provider'             => '${mail.provider}',
-\t\t\t\t\t'from_name'            => '${mail.fromName.replace(/'/g, "\\'")}',
-\t\t\t\t\t'from_email'           => '${mail.fromEmail.replace(/'/g, "\\'")}',
+\t\t\t\t\t'from_name'            => '${phpSingleQuoteEscape(mail.fromName)}',
+\t\t\t\t\t'from_email'           => '${phpSingleQuoteEscape(mail.fromEmail)}',
 \t\t\t\t\t'force_from'           => ${mail.forceFrom ? 'true' : 'false'},
 \t\t\t\t\t'fallback_to_wp_mail'  => ${mail.fallbackToWpMail ? 'true' : 'false'},
 \t\t\t\t\t'log_emails'           => ${mail.logEmails ? 'true' : 'false'},
 \t\t\t\t\t'mailgun_region'       => '${mail.mailgun.region}',
-\t\t\t\t\t'mailgun_domain'       => '${mail.mailgun.domain.replace(/'/g, "\\'")}',
+\t\t\t\t\t'mailgun_domain'       => '${phpSingleQuoteEscape(mail.mailgun.domain)}',
 \t\t\t\t\t'mailgun_api_key'      => '',
 \t\t\t\t\t'mailgun_track_clicks' => ${mail.mailgun.trackClicks ? 'true' : 'false'},
 \t\t\t\t\t'mailgun_track_opens'  => ${mail.mailgun.trackOpens ? 'true' : 'false'},
-\t\t\t\t\t'smtp_host'            => '${mail.smtp.host.replace(/'/g, "\\'")}',
+\t\t\t\t\t'smtp_host'            => '${phpSingleQuoteEscape(mail.smtp.host)}',
 \t\t\t\t\t'smtp_port'            => ${mail.smtp.port},
 \t\t\t\t\t'smtp_encryption'      => '${mail.smtp.encryption}',
 \t\t\t\t\t'smtp_auth'            => ${mail.smtp.auth ? 'true' : 'false'},
-\t\t\t\t\t'smtp_username'        => '${mail.smtp.username.replace(/'/g, "\\'")}',
+\t\t\t\t\t'smtp_username'        => '${phpSingleQuoteEscape(mail.smtp.username)}',
 \t\t\t\t\t'smtp_password'        => '',
 \t\t\t\t\t'smtp_auto_tls'        => ${mail.smtp.autoTls ? 'true' : 'false'},
+\t\t\t\t)
+\t\t\t);
+\t\t}
+
+\t\tif ( false === get_option( '${prefix}_updater_settings' ) ) {
+\t\t\tadd_option(
+\t\t\t\t'${prefix}_updater_settings',
+\t\t\t\tarray(
+\t\t\t\t\t'enabled'       => ${upd.enabled ? 'true' : 'false'},
+\t\t\t\t\t'manifest_url'  => '${phpSingleQuoteEscape(upd.manifestUrl || '')}',
+\t\t\t\t\t'verify_sha256' => ${upd.verifySha256 ? 'true' : 'false'},
 \t\t\t\t)
 \t\t\t);
 \t\t}
@@ -227,6 +377,360 @@ ${
 \t\t}`
     : ''
 }
+\t}
+}
+`,
+  });
+
+  // 2b. Privacy-First Anti-Spam Protection Suite (Turnstile, hCaptcha, Math Challenge, Time-Trap, Rate Limit, Disposable Email, Keywords, Akismet)
+  files.push({
+    path: `${slug}/includes/class-ff-antispam.php`,
+    language: 'php',
+    description: 'Server-side Anti-Spam suite enforcing HMAC-signed Time-Trap, hashed-IP Rate Limiting, Cloudflare Turnstile, hCaptcha, HMAC-signed Built-in Math Challenge, Disposable Email Guard, Keyword/Link Limits, and Akismet.',
+    content: `<?php
+if ( ! defined( 'ABSPATH' ) ) {
+\texit;
+}
+
+class FF_AntiSpam {
+\tconst TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
+\tconst HCAPTCHA_VERIFY_URL  = 'https://api.hcaptcha.com/siteverify';
+
+\tprivate static $disposable_domains = array(
+\t\t'mailinator.com',
+\t\t'guerrillamail.com',
+\t\t'guerrillamail.net',
+\t\t'sharklasers.com',
+\t\t'10minutemail.com',
+\t\t'temp-mail.org',
+\t\t'tempmail.com',
+\t\t'yopmail.com',
+\t\t'throwawaymail.com',
+\t\t'trashmail.com',
+\t\t'fakeinbox.com',
+\t\t'getnada.com',
+\t\t'dispostable.com',
+\t\t'maildrop.cc',
+\t\t'mintemail.com',
+\t\t'burnermail.io',
+\t\t'moakt.com',
+\t);
+
+\tpublic static function init(): void {
+\t\tadd_action( 'admin_init', array( __CLASS__, 'register_settings' ) );
+\t}
+
+\tpublic static function register_settings(): void {
+\t\tregister_setting( '${prefix}_antispam_group', '${prefix}_antispam_settings', array( __CLASS__, 'sanitize_settings' ) );
+\t}
+
+\tpublic static function sanitize_settings( array $input ): array {
+\t\t$existing          = (array) get_option( '${prefix}_antispam_settings', array() );
+\t\t$allowed_providers = array( 'none', 'turnstile', 'hcaptcha', 'math' );
+\t\t$provider          = in_array( $input['challenge_provider'] ?? '', $allowed_providers, true ) ? $input['challenge_provider'] : 'none';
+\t\t$allowed_ts_modes  = array( 'managed', 'non-interactive', 'invisible' );
+\t\t$ts_mode           = in_array( $input['turnstile_mode'] ?? '', $allowed_ts_modes, true ) ? $input['turnstile_mode'] : 'managed';
+\t\t$allowed_ts_themes = array( 'auto', 'light', 'dark' );
+\t\t$ts_theme          = in_array( $input['turnstile_theme'] ?? '', $allowed_ts_themes, true ) ? $input['turnstile_theme'] : 'auto';
+\t\t$new_ts_secret     = isset( $input['turnstile_secret_key'] ) ? sanitize_text_field( (string) $input['turnstile_secret_key'] ) : '';
+\t\t$new_hc_secret     = isset( $input['hcaptcha_secret_key'] ) ? sanitize_text_field( (string) $input['hcaptcha_secret_key'] ) : '';
+
+\t\tFF_Cache::invalidate_option( '${prefix}_antispam_settings' );
+\t\treturn array(
+\t\t\t'challenge_provider'        => $provider,
+\t\t\t'turnstile_mode'            => $ts_mode,
+\t\t\t'turnstile_theme'           => $ts_theme,
+\t\t\t'turnstile_site_key'        => sanitize_text_field( (string) ( $input['turnstile_site_key'] ?? '' ) ),
+\t\t\t'turnstile_secret_key'      => '' !== $new_ts_secret ? $new_ts_secret : (string) ( $existing['turnstile_secret_key'] ?? '' ),
+\t\t\t'hcaptcha_theme'            => ( $input['hcaptcha_theme'] ?? 'light' ) === 'dark' ? 'dark' : 'light',
+\t\t\t'hcaptcha_size'             => ( $input['hcaptcha_size'] ?? 'normal' ) === 'compact' ? 'compact' : 'normal',
+\t\t\t'hcaptcha_site_key'         => sanitize_text_field( (string) ( $input['hcaptcha_site_key'] ?? '' ) ),
+\t\t\t'hcaptcha_secret_key'       => '' !== $new_hc_secret ? $new_hc_secret : (string) ( $existing['hcaptcha_secret_key'] ?? '' ),
+\t\t\t'time_trap_enabled'         => ! empty( $input['time_trap_enabled'] ),
+\t\t\t'min_submit_seconds'        => max( 1, min( 60, absint( $input['min_submit_seconds'] ?? 3 ) ) ),
+\t\t\t'rate_limit_enabled'        => ! empty( $input['rate_limit_enabled'] ),
+\t\t\t'rate_limit_max'            => max( 1, min( 100, absint( $input['rate_limit_max'] ?? 5 ) ) ),
+\t\t\t'rate_limit_window_minutes' => max( 1, min( 1440, absint( $input['rate_limit_window_minutes'] ?? 10 ) ) ),
+\t\t\t'keyword_blocklist_enabled' => ! empty( $input['keyword_blocklist_enabled'] ),
+\t\t\t'blocked_keywords'          => sanitize_textarea_field( (string) ( $input['blocked_keywords'] ?? '' ) ),
+\t\t\t'block_disposable_emails'   => ! empty( $input['block_disposable_emails'] ),
+\t\t\t'max_links_allowed'         => max( 0, min( 20, absint( $input['max_links_allowed'] ?? 2 ) ) ),
+\t\t\t'akismet_enabled'           => ! empty( $input['akismet_enabled'] ),
+\t\t);
+\t}
+
+\tpublic static function get_settings(): array {
+\t\treturn FF_Cache::get_option_cached(
+\t\t\t'${prefix}_antispam_settings',
+\t\t\tarray(
+\t\t\t\t'challenge_provider'        => '${spam.challengeProvider}',
+\t\t\t\t'turnstile_mode'            => '${spam.turnstileMode}',
+\t\t\t\t'turnstile_theme'           => '${spam.turnstileTheme}',
+\t\t\t\t'turnstile_site_key'        => '',
+\t\t\t\t'turnstile_secret_key'      => '',
+\t\t\t\t'hcaptcha_theme'            => '${spam.hcaptchaTheme}',
+\t\t\t\t'hcaptcha_size'             => '${spam.hcaptchaSize}',
+\t\t\t\t'hcaptcha_site_key'         => '',
+\t\t\t\t'hcaptcha_secret_key'       => '',
+\t\t\t\t'time_trap_enabled'         => ${spam.timeTrapEnabled ? 'true' : 'false'},
+\t\t\t\t'min_submit_seconds'        => ${spam.minSubmitSeconds},
+\t\t\t\t'rate_limit_enabled'        => ${spam.rateLimitEnabled ? 'true' : 'false'},
+\t\t\t\t'rate_limit_max'            => ${spam.rateLimitMax},
+\t\t\t\t'rate_limit_window_minutes' => ${spam.rateLimitWindowMinutes},
+\t\t\t\t'keyword_blocklist_enabled' => ${spam.keywordBlocklistEnabled ? 'true' : 'false'},
+\t\t\t\t'blocked_keywords'          => '${phpSingleQuoteEscape(spam.blockedKeywords)}',
+\t\t\t\t'block_disposable_emails'   => ${spam.blockDisposableEmails ? 'true' : 'false'},
+\t\t\t\t'max_links_allowed'         => ${spam.maxLinksAllowed},
+\t\t\t\t'akismet_enabled'           => ${spam.akismetEnabled ? 'true' : 'false'},
+\t\t\t)
+\t\t);
+\t}
+
+\tpublic static function get_turnstile_site_key(): string {
+\t\tif ( defined( '${constPrefix}_TURNSTILE_SITE_KEY' ) && ${constPrefix}_TURNSTILE_SITE_KEY ) {
+\t\t\treturn (string) ${constPrefix}_TURNSTILE_SITE_KEY;
+\t\t}
+\t\t$opts = self::get_settings();
+\t\treturn (string) ( $opts['turnstile_site_key'] ?? '' );
+\t}
+
+\tpublic static function get_turnstile_secret_key(): string {
+\t\tif ( defined( '${constPrefix}_TURNSTILE_SECRET_KEY' ) && ${constPrefix}_TURNSTILE_SECRET_KEY ) {
+\t\t\treturn (string) ${constPrefix}_TURNSTILE_SECRET_KEY;
+\t\t}
+\t\t$opts = self::get_settings();
+\t\treturn (string) ( $opts['turnstile_secret_key'] ?? '' );
+\t}
+
+\tpublic static function get_hcaptcha_site_key(): string {
+\t\tif ( defined( '${constPrefix}_HCAPTCHA_SITE_KEY' ) && ${constPrefix}_HCAPTCHA_SITE_KEY ) {
+\t\t\treturn (string) ${constPrefix}_HCAPTCHA_SITE_KEY;
+\t\t}
+\t\t$opts = self::get_settings();
+\t\treturn (string) ( $opts['hcaptcha_site_key'] ?? '' );
+\t}
+
+\tpublic static function get_hcaptcha_secret_key(): string {
+\t\tif ( defined( '${constPrefix}_HCAPTCHA_SECRET_KEY' ) && ${constPrefix}_HCAPTCHA_SECRET_KEY ) {
+\t\t\treturn (string) ${constPrefix}_HCAPTCHA_SECRET_KEY;
+\t\t}
+\t\t$opts = self::get_settings();
+\t\treturn (string) ( $opts['hcaptcha_secret_key'] ?? '' );
+\t}
+
+\tpublic static function resolve_form_policy( array $schema ): array {
+\t\t$global   = self::get_settings();
+\t\t$settings = isset( $schema['settings'] ) && is_array( $schema['settings'] ) ? $schema['settings'] : array();
+\t\t$override = isset( $settings['antiSpam'] ) && is_array( $settings['antiSpam'] ) ? $settings['antiSpam'] : array();
+\t\t$ov_prov  = (string) ( $override['challengeProvider'] ?? 'inherit' );
+\t\t$provider = ( '' !== $ov_prov && 'inherit' !== $ov_prov ) ? sanitize_key( $ov_prov ) : $global['challenge_provider'];
+
+\t\treturn array(
+\t\t\t'challenge_provider'        => in_array( $provider, array( 'none', 'turnstile', 'hcaptcha', 'math' ), true ) ? $provider : 'none',
+\t\t\t'turnstile_mode'            => $global['turnstile_mode'],
+\t\t\t'turnstile_theme'           => $global['turnstile_theme'],
+\t\t\t'hcaptcha_theme'            => $global['hcaptcha_theme'],
+\t\t\t'hcaptcha_size'             => $global['hcaptcha_size'],
+\t\t\t'honeypot_enabled'          => ! isset( $settings['honeypotEnabled'] ) || ! empty( $settings['honeypotEnabled'] ),
+\t\t\t'time_trap_enabled'         => isset( $override['timeTrapEnabled'] ) ? (bool) $override['timeTrapEnabled'] : ! empty( $global['time_trap_enabled'] ),
+\t\t\t'min_submit_seconds'        => (int) $global['min_submit_seconds'],
+\t\t\t'rate_limit_enabled'        => isset( $override['rateLimitEnabled'] ) ? (bool) $override['rateLimitEnabled'] : ! empty( $global['rate_limit_enabled'] ),
+\t\t\t'rate_limit_max'            => (int) $global['rate_limit_max'],
+\t\t\t'rate_limit_window_minutes' => (int) $global['rate_limit_window_minutes'],
+\t\t\t'keyword_blocklist_enabled' => isset( $override['keywordBlocklistEnabled'] ) ? (bool) $override['keywordBlocklistEnabled'] : ! empty( $global['keyword_blocklist_enabled'] ),
+\t\t\t'blocked_keywords'          => (string) $global['blocked_keywords'],
+\t\t\t'block_disposable_emails'   => isset( $override['blockDisposableEmails'] ) ? (bool) $override['blockDisposableEmails'] : ! empty( $global['block_disposable_emails'] ),
+\t\t\t'max_links_allowed'         => (int) $global['max_links_allowed'],
+\t\t\t'akismet_enabled'           => isset( $override['akismetEnabled'] ) ? (bool) $override['akismetEnabled'] : ! empty( $global['akismet_enabled'] ),
+\t\t);
+\t}
+
+\tpublic static function create_time_token( int $form_id ): array {
+\t\t$ts  = (string) time();
+\t\t$sig = hash_hmac( 'sha256', $form_id . '|' . $ts, wp_salt( 'nonce' ) );
+\t\treturn array( 'ts' => $ts, 'sig' => $sig );
+\t}
+
+\tpublic static function create_math_challenge( int $form_id ): array {
+\t\t$a   = wp_rand( 2, 9 );
+\t\t$b   = wp_rand( 2, 9 );
+\t\t$ans = (string) ( $a + $b );
+\t\t$sig = hash_hmac( 'sha256', 'math|' . $form_id . '|' . $ans, wp_salt( 'nonce' ) );
+\t\treturn array(
+\t\t\t'question' => sprintf( __( 'Spam Check: What is %d + %d?', '${slug}' ), $a, $b ),
+\t\t\t'sig'      => $sig,
+\t\t);
+\t}
+
+\tprivate static function flatten_values( array $values ): array {
+\t\t$out = array();
+\t\tforeach ( $values as $v ) {
+\t\t\tif ( is_array( $v ) ) {
+\t\t\t\t$out = array_merge( $out, self::flatten_values( $v ) );
+\t\t\t} else {
+\t\t\t\t$s = trim( (string) $v );
+\t\t\t\tif ( '' !== $s ) {
+\t\t\t\t\t$out[] = $s;
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t\treturn $out;
+\t}
+
+\tpublic static function verify_submission( int $form_id, array $schema, array $clean_values, array $meta ) {
+\t\t$policy = self::resolve_form_policy( $schema );
+
+\t\t// 1. Minimum Fill Time-Trap (HMAC-verified timestamp)
+\t\tif ( ! empty( $policy['time_trap_enabled'] ) ) {
+\t\t\t$ts  = sanitize_text_field( (string) ( $meta['ts'] ?? '' ) );
+\t\t\t$sig = sanitize_text_field( (string) ( $meta['ts_sig'] ?? '' ) );
+\t\t\tif ( '' !== $ts && '' !== $sig ) {
+\t\t\t\t$expected_sig = hash_hmac( 'sha256', $form_id . '|' . $ts, wp_salt( 'nonce' ) );
+\t\t\t\tif ( ! hash_equals( $expected_sig, $sig ) ) {
+\t\t\t\t\treturn new WP_Error( 'ff_antispam_timetrap', __( 'Form security timestamp could not be verified. Please reload and try again.', '${slug}' ) );
+\t\t\t\t}
+\t\t\t\t$elapsed = time() - (int) $ts;
+\t\t\t\tif ( $elapsed < (int) $policy['min_submit_seconds'] ) {
+\t\t\t\t\treturn new WP_Error( 'ff_antispam_timetrap', __( 'Submission was sent too quickly. Please wait a moment and try again.', '${slug}' ) );
+\t\t\t\t}
+\t\t\t}
+\t\t}
+
+\t\t// 2. Per-IP Rate Limiting via hashed-IP WordPress transient
+\t\tif ( ! empty( $policy['rate_limit_enabled'] ) ) {
+\t\t\t$ip       = sanitize_text_field( (string) ( $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0' ) );
+\t\t\t$ip_hash  = substr( hash( 'sha256', $ip . wp_salt( 'auth' ) ), 0, 20 );
+\t\t\t$t_key    = '${prefix}_rl_' . $form_id . '_' . $ip_hash;
+\t\t\t$attempts = (int) get_transient( $t_key );
+\t\t\tif ( $attempts >= (int) $policy['rate_limit_max'] ) {
+\t\t\t\treturn new WP_Error( 'ff_antispam_ratelimit', __( 'Too many submissions from your connection. Please try again later.', '${slug}' ) );
+\t\t\t}
+\t\t\tset_transient( $t_key, $attempts + 1, max( 60, (int) $policy['rate_limit_window_minutes'] * MINUTE_IN_SECONDS ) );
+\t\t}
+
+\t\t// 3. Challenge Provider Verification (Turnstile / hCaptcha / Built-in Math)
+\t\tif ( 'turnstile' === $policy['challenge_provider'] ) {
+\t\t\t$secret = self::get_turnstile_secret_key();
+\t\t\t$token  = sanitize_text_field( (string) ( $meta['turnstile_token'] ?? '' ) );
+\t\t\tif ( '' === $secret ) {
+\t\t\t\treturn new WP_Error( 'ff_turnstile_unconfigured', __( 'Cloudflare Turnstile secret key is not configured in Anti-Spam Settings.', '${slug}' ) );
+\t\t\t}
+\t\t\tif ( '' === $token ) {
+\t\t\t\treturn new WP_Error( 'ff_turnstile_missing', __( 'Please complete the Cloudflare Turnstile check before submitting.', '${slug}' ) );
+\t\t\t}
+\t\t\t$resp = wp_remote_post(
+\t\t\t\tself::TURNSTILE_VERIFY_URL,
+\t\t\t\tarray(
+\t\t\t\t\t'timeout' => 10,
+\t\t\t\t\t'body'    => array(
+\t\t\t\t\t\t'secret'   => $secret,
+\t\t\t\t\t\t'response' => $token,
+\t\t\t\t\t\t'remoteip' => sanitize_text_field( (string) ( $_SERVER['REMOTE_ADDR'] ?? '' ) ),
+\t\t\t\t\t),
+\t\t\t\t)
+\t\t\t);
+\t\t\tif ( is_wp_error( $resp ) ) {
+\t\t\t\treturn new WP_Error( 'ff_turnstile_network', __( 'Unable to reach Cloudflare Turnstile verification service.', '${slug}' ) );
+\t\t\t}
+\t\t\t$body = json_decode( wp_remote_retrieve_body( $resp ), true );
+\t\t\tif ( empty( $body['success'] ) ) {
+\t\t\t\treturn new WP_Error( 'ff_turnstile_failed', __( 'Cloudflare Turnstile verification failed. Please try again.', '${slug}' ) );
+\t\t\t}
+\t\t} elseif ( 'hcaptcha' === $policy['challenge_provider'] ) {
+\t\t\t$secret = self::get_hcaptcha_secret_key();
+\t\t\t$token  = sanitize_text_field( (string) ( $meta['hcaptcha_token'] ?? '' ) );
+\t\t\tif ( '' === $secret ) {
+\t\t\t\treturn new WP_Error( 'ff_hcaptcha_unconfigured', __( 'hCaptcha secret key is not configured in Anti-Spam Settings.', '${slug}' ) );
+\t\t\t}
+\t\t\tif ( '' === $token ) {
+\t\t\t\treturn new WP_Error( 'ff_hcaptcha_missing', __( 'Please complete the hCaptcha verification before submitting.', '${slug}' ) );
+\t\t\t}
+\t\t\t$resp = wp_remote_post(
+\t\t\t\tself::HCAPTCHA_VERIFY_URL,
+\t\t\t\tarray(
+\t\t\t\t\t'timeout' => 10,
+\t\t\t\t\t'body'    => array(
+\t\t\t\t\t\t'secret'   => $secret,
+\t\t\t\t\t\t'response' => $token,
+\t\t\t\t\t\t'remoteip' => sanitize_text_field( (string) ( $_SERVER['REMOTE_ADDR'] ?? '' ) ),
+\t\t\t\t\t),
+\t\t\t\t)
+\t\t\t);
+\t\t\tif ( is_wp_error( $resp ) ) {
+\t\t\t\treturn new WP_Error( 'ff_hcaptcha_network', __( 'Unable to reach hCaptcha verification service.', '${slug}' ) );
+\t\t\t}
+\t\t\t$body = json_decode( wp_remote_retrieve_body( $resp ), true );
+\t\t\tif ( empty( $body['success'] ) ) {
+\t\t\t\treturn new WP_Error( 'ff_hcaptcha_failed', __( 'hCaptcha verification failed. Please try again.', '${slug}' ) );
+\t\t\t}
+\t\t} elseif ( 'math' === $policy['challenge_provider'] ) {
+\t\t\t$ans = trim( sanitize_text_field( (string) ( $meta['math_answer'] ?? '' ) ) );
+\t\t\t$sig = sanitize_text_field( (string) ( $meta['math_sig'] ?? '' ) );
+\t\t\t$exp = hash_hmac( 'sha256', 'math|' . $form_id . '|' . $ans, wp_salt( 'nonce' ) );
+\t\t\tif ( '' === $ans || '' === $sig || ! hash_equals( $exp, $sig ) ) {
+\t\t\t\treturn new WP_Error( 'ff_math_failed', __( 'Incorrect math verification answer. Please try again.', '${slug}' ) );
+\t\t\t}
+\t\t}
+
+\t\t$strings = self::flatten_values( $clean_values );
+
+\t\t// 4. Disposable Email Domain Blocking
+\t\tif ( ! empty( $policy['block_disposable_emails'] ) ) {
+\t\t\tforeach ( $strings as $str ) {
+\t\t\t\tif ( is_email( $str ) ) {
+\t\t\t\t\t$parts  = explode( '@', strtolower( $str ) );
+\t\t\t\t\t$domain = $parts[1] ?? '';
+\t\t\t\t\tif ( in_array( $domain, self::$disposable_domains, true ) ) {
+\t\t\t\t\t\treturn new WP_Error( 'ff_antispam_disposable', __( 'Disposable email addresses are not accepted. Please use a permanent email address.', '${slug}' ) );
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+\t\t}
+
+\t\t// 5. Keyword Blocklist & Link Count Limit
+\t\tif ( ! empty( $policy['keyword_blocklist_enabled'] ) ) {
+\t\t\t$combined = strtolower( implode( ' ', $strings ) );
+\t\t\t$keywords = array_filter( array_map( 'trim', preg_split( '/[,\\n]+/', strtolower( (string) $policy['blocked_keywords'] ) ) ) );
+\t\t\tforeach ( $keywords as $kw ) {
+\t\t\t\tif ( '' !== $kw && false !== strpos( $combined, $kw ) ) {
+\t\t\t\t\treturn new WP_Error( 'ff_antispam_keyword', __( 'Submission rejected because it contains restricted spam phrases.', '${slug}' ) );
+\t\t\t\t}
+\t\t\t}
+\t\t\tif ( (int) $policy['max_links_allowed'] > 0 ) {
+\t\t\t\t$link_count = preg_match_all( '/(?:https?:\\/\\/|www\\.)\\S+/i', $combined );
+\t\t\t\tif ( $link_count > (int) $policy['max_links_allowed'] ) {
+\t\t\t\t\treturn new WP_Error( 'ff_antispam_links', __( 'Submission contains too many links. Please reduce the number of URLs.', '${slug}' ) );
+\t\t\t\t}
+\t\t\t}
+\t\t}
+
+\t\t// 6. Akismet Native WordPress Integration (when Akismet plugin is active)
+\t\tif ( ! empty( $policy['akismet_enabled'] ) && class_exists( 'Akismet' ) && method_exists( 'Akismet', 'http_post' ) ) {
+\t\t\t$author_email = '';
+\t\t\tforeach ( $strings as $s ) {
+\t\t\t\tif ( is_email( $s ) ) {
+\t\t\t\t\t$author_email = $s;
+\t\t\t\t\tbreak;
+\t\t\t\t}
+\t\t\t}
+\t\t\t$query = build_query(
+\t\t\t\tarray(
+\t\t\t\t\t'blog'                 => home_url(),
+\t\t\t\t\t'user_ip'              => sanitize_text_field( (string) ( $_SERVER['REMOTE_ADDR'] ?? '' ) ),
+\t\t\t\t\t'user_agent'           => sanitize_text_field( (string) ( $_SERVER['HTTP_USER_AGENT'] ?? '' ) ),
+\t\t\t\t\t'referrer'             => esc_url_raw( wp_get_referer() ?: '' ),
+\t\t\t\t\t'comment_type'         => 'contact-form',
+\t\t\t\t\t'comment_author_email' => $author_email,
+\t\t\t\t\t'comment_content'      => implode( "\\n", $strings ),
+\t\t\t\t)
+\t\t\t);
+\t\t\t$ak_resp = Akismet::http_post( $query, 'comment-check' );
+\t\t\tif ( is_array( $ak_resp ) && isset( $ak_resp[1] ) && 'true' === trim( (string) $ak_resp[1] ) ) {
+\t\t\t\treturn new WP_Error( 'ff_antispam_akismet', __( 'Submission flagged as spam by Akismet.', '${slug}' ) );
+\t\t\t}
+\t\t}
+
+\t\treturn array( 'ok' => true );
 \t}
 }
 `,
@@ -261,6 +765,7 @@ class FF_Recaptcha {
 \t\t$threshold = max( 0.1, min( 0.9, $threshold ) );
 \t\t$new_secret = isset( $input['secret_key'] ) ? sanitize_text_field( (string) $input['secret_key'] ) : '';
 
+\t\tFF_Cache::invalidate_option( '${prefix}_recaptcha_settings' );
 \t\treturn array(
 \t\t\t'enabled'         => ! empty( $input['enabled'] ),
 \t\t\t'version'         => $version,
@@ -274,9 +779,8 @@ class FF_Recaptcha {
 \t}
 
 \tpublic static function get_global_settings(): array {
-\t\t$saved = (array) get_option( '${prefix}_recaptcha_settings', array() );
-\t\treturn wp_parse_args(
-\t\t\t$saved,
+\t\treturn FF_Cache::get_option_cached(
+\t\t\t'${prefix}_recaptcha_settings',
 \t\t\tarray(
 \t\t\t\t'enabled'         => ${rc.enabled ? 'true' : 'false'},
 \t\t\t\t'version'         => '${rc.version}',
@@ -330,8 +834,33 @@ class FF_Recaptcha {
 \t\t\t);
 \t\t}
 
+\t\tif ( ! empty( $global['enabled'] ) ) {
+\t\t\treturn array(
+\t\t\t\t'enabled'         => true,
+\t\t\t\t'version'         => $global['version'],
+\t\t\t\t'score_threshold' => (float) $global['score_threshold'],
+\t\t\t\t'theme'           => $global['theme'],
+\t\t\t\t'size'            => $global['size'],
+\t\t\t\t'action'          => $action,
+\t\t\t);
+\t\t}
+
+\t\t// Mirror Studio behavior: an explicitly placed reCAPTCHA canvas field activates v2 Checkbox even if global default is off.
+\t\tforeach ( (array) ( $schema['fields'] ?? array() ) as $fld ) {
+\t\t\tif ( ( $fld['type'] ?? '' ) === 'recaptcha' ) {
+\t\t\t\treturn array(
+\t\t\t\t\t'enabled'         => true,
+\t\t\t\t\t'version'         => 'v2_checkbox',
+\t\t\t\t\t'score_threshold' => (float) $global['score_threshold'],
+\t\t\t\t\t'theme'           => $global['theme'],
+\t\t\t\t\t'size'            => $global['size'],
+\t\t\t\t\t'action'          => $action,
+\t\t\t\t);
+\t\t\t}
+\t\t}
+
 \t\treturn array(
-\t\t\t'enabled'         => ! empty( $global['enabled'] ),
+\t\t\t'enabled'         => false,
 \t\t\t'version'         => $global['version'],
 \t\t\t'score_threshold' => (float) $global['score_threshold'],
 \t\t\t'theme'           => $global['theme'],
@@ -432,6 +961,7 @@ class FF_Mailer {
 \t\t$new_mg_key   = isset( $input['mailgun_api_key'] ) ? sanitize_text_field( (string) $input['mailgun_api_key'] ) : '';
 \t\t$new_smtp_pwd = isset( $input['smtp_password'] ) ? sanitize_text_field( (string) $input['smtp_password'] ) : '';
 
+\t\tFF_Cache::invalidate_option( '${prefix}_mailer_settings' );
 \t\treturn array(
 \t\t\t'provider'             => $provider,
 \t\t\t'from_name'            => sanitize_text_field( $input['from_name'] ?? get_bloginfo( 'name' ) ),
@@ -455,26 +985,25 @@ class FF_Mailer {
 \t}
 
 \tpublic static function get_settings(): array {
-\t\t$saved = (array) get_option( '${prefix}_mailer_settings', array() );
-\t\treturn wp_parse_args(
-\t\t\t$saved,
+\t\treturn FF_Cache::get_option_cached(
+\t\t\t'${prefix}_mailer_settings',
 \t\t\tarray(
 \t\t\t\t'provider'             => '${mail.provider}',
-\t\t\t\t'from_name'            => '${mail.fromName.replace(/'/g, "\\'")}',
-\t\t\t\t'from_email'           => '${mail.fromEmail.replace(/'/g, "\\'")}',
+\t\t\t\t'from_name'            => '${phpSingleQuoteEscape(mail.fromName)}',
+\t\t\t\t'from_email'           => '${phpSingleQuoteEscape(mail.fromEmail)}',
 \t\t\t\t'force_from'           => ${mail.forceFrom ? 'true' : 'false'},
 \t\t\t\t'fallback_to_wp_mail'  => ${mail.fallbackToWpMail ? 'true' : 'false'},
 \t\t\t\t'log_emails'           => ${mail.logEmails ? 'true' : 'false'},
 \t\t\t\t'mailgun_region'       => '${mail.mailgun.region}',
-\t\t\t\t'mailgun_domain'       => '${mail.mailgun.domain.replace(/'/g, "\\'")}',
+\t\t\t\t'mailgun_domain'       => '${phpSingleQuoteEscape(mail.mailgun.domain)}',
 \t\t\t\t'mailgun_api_key'      => '',
 \t\t\t\t'mailgun_track_clicks' => ${mail.mailgun.trackClicks ? 'true' : 'false'},
 \t\t\t\t'mailgun_track_opens'  => ${mail.mailgun.trackOpens ? 'true' : 'false'},
-\t\t\t\t'smtp_host'            => '${mail.smtp.host.replace(/'/g, "\\'")}',
+\t\t\t\t'smtp_host'            => '${phpSingleQuoteEscape(mail.smtp.host)}',
 \t\t\t\t'smtp_port'            => ${mail.smtp.port},
 \t\t\t\t'smtp_encryption'      => '${mail.smtp.encryption}',
 \t\t\t\t'smtp_auth'            => ${mail.smtp.auth ? 'true' : 'false'},
-\t\t\t\t'smtp_username'        => '${mail.smtp.username.replace(/'/g, "\\'")}',
+\t\t\t\t'smtp_username'        => '${phpSingleQuoteEscape(mail.smtp.username)}',
 \t\t\t\t'smtp_password'        => '',
 \t\t\t\t'smtp_auto_tls'        => ${mail.smtp.autoTls ? 'true' : 'false'},
 \t\t\t)
@@ -877,7 +1406,7 @@ class FF_Importers {
 \t\t\t\t\t$entry['repeaterFields']   = $subs;
 \t\t\t\t\t$entry['repeaterMinRows']  = 1;
 \t\t\t\t\t$entry['repeaterMaxRows']  = max( 1, absint( $f['maxRows'] ?? 10 ) );
-\t\t\t\t\t$entry['repeaterAddLabel'] = sanitize_text_field( $f['addIconUrl'] ? 'Add Row' : ( $f['addButtonText'] ?? 'Add Row' ) );
+\t\t\t\t\t$entry['repeaterAddLabel'] = sanitize_text_field( ! empty( $f['addButtonText'] ) ? (string) $f['addButtonText'] : 'Add Row' );
 \t\t\t\t}
 \t\t\t\t$fields[] = $entry;
 \t\t\t}
@@ -1027,9 +1556,21 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class FF_Renderer {
+\tprivate static $preconnect_origins = array();
+
 \tpublic static function init(): void {
 \t\tadd_shortcode( '${prefix}', array( __CLASS__, 'render_shortcode' ) );
 \t\tadd_action( 'init', array( __CLASS__, 'register_assets' ) );
+\t\tadd_filter( 'wp_resource_hints', array( __CLASS__, 'filter_resource_hints' ), 10, 2 );
+\t}
+
+\tpublic static function filter_resource_hints( array $urls, string $relation_type ): array {
+\t\tif ( 'preconnect' === $relation_type && ! empty( self::$preconnect_origins ) ) {
+\t\t\tforeach ( array_keys( self::$preconnect_origins ) as $origin ) {
+\t\t\t\t$urls[] = array( 'href' => $origin, 'crossorigin' => 'anonymous' );
+\t\t\t}
+\t\t}
+\t\treturn $urls;
 \t}
 
 \tpublic static function register_assets(): void {
@@ -1044,40 +1585,231 @@ class FF_Renderer {
 \t\t\t${constPrefix}_PLUGIN_URL . 'assets/js/formaforge-frontend.js',
 \t\t\tarray(),
 \t\t\t${constPrefix}_VERSION,
-\t\t\ttrue
+\t\t\tarray(
+\t\t\t\t'in_footer' => true,
+\t\t\t\t'strategy'  => 'defer',
+\t\t\t)
+\t\t);
+\t}
+
+\tprivate static function is_dark_hex( string $hex ): bool {
+\t\t$clean = ltrim( trim( $hex ), '#' );
+\t\tif ( 3 === strlen( $clean ) ) {
+\t\t\t$clean = $clean[0] . $clean[0] . $clean[1] . $clean[1] . $clean[2] . $clean[2];
+\t\t}
+\t\tif ( 6 !== strlen( $clean ) || ! ctype_xdigit( $clean ) ) {
+\t\t\treturn false;
+\t\t}
+\t\t$r   = hexdec( substr( $clean, 0, 2 ) );
+\t\t$g   = hexdec( substr( $clean, 2, 2 ) );
+\t\t$b   = hexdec( substr( $clean, 4, 2 ) );
+\t\t$lum = ( 0.299 * $r + 0.587 * $g + 0.114 * $b ) / 255;
+\t\treturn $lum < 0.5;
+\t}
+
+\tprivate static function resolve_theme( array $settings, array $atts ): array {
+\t\t$presets = array(
+\t\t\t'classic'   => array(
+\t\t\t\t'accent'       => '#2563eb',
+\t\t\t\t'surface'      => '#ffffff',
+\t\t\t\t'border'       => '#e2e8f0',
+\t\t\t\t'radius'       => 8,
+\t\t\t\t'pad'          => 24,
+\t\t\t\t'input_style'  => 'outlined',
+\t\t\t\t'button_style' => 'solid',
+\t\t\t),
+\t\t\t'card'      => array(
+\t\t\t\t'accent'       => '#2563eb',
+\t\t\t\t'surface'      => '#ffffff',
+\t\t\t\t'border'       => '#dbe2ea',
+\t\t\t\t'radius'       => 12,
+\t\t\t\t'pad'          => 28,
+\t\t\t\t'input_style'  => 'outlined',
+\t\t\t\t'button_style' => 'solid',
+\t\t\t),
+\t\t\t'minimal'   => array(
+\t\t\t\t'accent'       => '#0f172a',
+\t\t\t\t'surface'      => '#ffffff',
+\t\t\t\t'border'       => 'transparent',
+\t\t\t\t'radius'       => 2,
+\t\t\t\t'pad'          => 16,
+\t\t\t\t'input_style'  => 'underline',
+\t\t\t\t'button_style' => 'solid',
+\t\t\t),
+\t\t\t'dark'      => array(
+\t\t\t\t'accent'       => '#0284c7',
+\t\t\t\t'surface'      => '#0f172a',
+\t\t\t\t'border'       => '#1e293b',
+\t\t\t\t'radius'       => 8,
+\t\t\t\t'pad'          => 28,
+\t\t\t\t'input_style'  => 'filled',
+\t\t\t\t'button_style' => 'solid',
+\t\t\t),
+\t\t\t'editorial' => array(
+\t\t\t\t'accent'       => '#1c1917',
+\t\t\t\t'surface'      => '#fafaf9',
+\t\t\t\t'border'       => '#d6d3d1',
+\t\t\t\t'radius'       => 4,
+\t\t\t\t'pad'          => 28,
+\t\t\t\t'input_style'  => 'outlined',
+\t\t\t\t'button_style' => 'solid',
+\t\t\t),
+\t\t\t'bold'      => array(
+\t\t\t\t'accent'       => '#4f46e5',
+\t\t\t\t'surface'      => '#ffffff',
+\t\t\t\t'border'       => '#0f172a',
+\t\t\t\t'radius'       => 10,
+\t\t\t\t'pad'          => 28,
+\t\t\t\t'input_style'  => 'filled',
+\t\t\t\t'button_style' => 'solid',
+\t\t\t),
+\t\t);
+
+\t\t$theme_cfg = isset( $settings['theme'] ) && is_array( $settings['theme'] ) ? $settings['theme'] : array();
+\t\t$raw_preset = ! empty( $atts['theme_override'] ) ? sanitize_key( (string) $atts['theme_override'] ) : sanitize_key( (string) ( $theme_cfg['preset'] ?? 'classic' ) );
+\t\t$preset_key = isset( $presets[ $raw_preset ] ) ? $raw_preset : 'classic';
+\t\t$base       = $presets[ $preset_key ];
+
+\t\t$accent = sanitize_hex_color( (string) ( $atts['accent_override'] ?? '' ) );
+\t\tif ( ! $accent ) {
+\t\t\t$accent = sanitize_hex_color( (string) ( $theme_cfg['accentColor'] ?? '' ) ) ?: $base['accent'];
+\t\t}
+
+\t\t$surface = sanitize_hex_color( (string) ( $atts['surface_override'] ?? '' ) );
+\t\tif ( ! $surface ) {
+\t\t\t$surface = sanitize_hex_color( (string) ( $theme_cfg['surfaceColor'] ?? '' ) ) ?: $base['surface'];
+\t\t}
+
+\t\t$radius = $base['radius'];
+\t\tif ( isset( $atts['radius_override'] ) && '' !== (string) $atts['radius_override'] ) {
+\t\t\t$radius = min( 24, max( 0, absint( $atts['radius_override'] ) ) );
+\t\t} elseif ( isset( $theme_cfg['borderRadius'] ) && is_numeric( $theme_cfg['borderRadius'] ) ) {
+\t\t\t$radius = min( 24, max( 0, absint( $theme_cfg['borderRadius'] ) ) );
+\t\t}
+
+\t\t$pad = $base['pad'];
+\t\tif ( isset( $atts['pad_override'] ) && '' !== (string) $atts['pad_override'] ) {
+\t\t\t$pad = min( 48, max( 0, absint( $atts['pad_override'] ) ) );
+\t\t}
+
+\t\t$allowed_inputs = array( 'outlined', 'filled', 'underline' );
+\t\t$raw_input      = sanitize_key( (string) ( $theme_cfg['inputStyle'] ?? $base['input_style'] ) );
+\t\t$input_style    = in_array( $raw_input, $allowed_inputs, true ) ? $raw_input : $base['input_style'];
+
+\t\t$allowed_btns = array( 'solid', 'outline', 'full' );
+\t\t$raw_btn      = sanitize_key( (string) ( $theme_cfg['buttonStyle'] ?? $base['button_style'] ) );
+\t\t$button_style = in_array( $raw_btn, $allowed_btns, true ) ? $raw_btn : $base['button_style'];
+
+\t\t$allowed_labels = array( 'top', 'left', 'floating_inside', 'floating_notch' );
+\t\t$fallback_lbl   = ( 'left' === ( $settings['labelPlacement'] ?? 'top' ) ) ? 'left' : 'top';
+\t\t$raw_lbl        = sanitize_key( (string) ( $theme_cfg['labelStyle'] ?? $fallback_lbl ) );
+\t\t$label_style    = in_array( $raw_lbl, $allowed_labels, true ) ? $raw_lbl : $fallback_lbl;
+
+\t\t$is_dark      = self::is_dark_hex( $surface );
+\t\t$accent_text  = self::is_dark_hex( $accent ) ? '#ffffff' : '#0f172a';
+\t\t$text_color   = $is_dark ? '#f8fafc' : '#0f172a';
+\t\t$muted_color  = $is_dark ? '#94a3b8' : '#64748b';
+\t\t$input_bg     = $is_dark ? '#1e293b' : '#ffffff';
+\t\t$input_filled = $is_dark ? '#1e293b' : '#f1f5f9';
+\t\t$input_border = $is_dark ? '#475569' : ( 'bold' === $preset_key ? '#0f172a' : '#cbd5e1' );
+\t\t$border_color = $is_dark ? '#334155' : $base['border'];
+
+\t\t$css_vars = implode(
+\t\t\t';',
+\t\t\tarray(
+\t\t\t\t'--ff-accent:' . $accent,
+\t\t\t\t'--ff-accent-text:' . $accent_text,
+\t\t\t\t'--ff-surface:' . $surface,
+\t\t\t\t'--ff-text:' . $text_color,
+\t\t\t\t'--ff-muted:' . $muted_color,
+\t\t\t\t'--ff-border:' . $border_color,
+\t\t\t\t'--ff-input-bg:' . $input_bg,
+\t\t\t\t'--ff-input-filled:' . $input_filled,
+\t\t\t\t'--ff-input-border:' . $input_border,
+\t\t\t\t'--ff-notch-bg:' . $surface,
+\t\t\t\t'--ff-radius:' . $radius . 'px',
+\t\t\t\t'--ff-pad:' . $pad . 'px',
+\t\t\t)
+\t\t) . ';';
+
+\t\treturn array(
+\t\t\t'preset'       => $preset_key,
+\t\t\t'input_style'  => $input_style,
+\t\t\t'button_style' => $button_style,
+\t\t\t'label_style'  => $label_style,
+\t\t\t'css_vars'     => $css_vars,
 \t\t);
 \t}
 
 \tpublic static function render_shortcode( array $atts ): string {
-\t\t$atts    = shortcode_atts( array( 'id' => 0, 'title' => 'true', 'description' => 'true', 'ajax' => 'true' ), $atts, '${prefix}' );
+\t\t$atts    = shortcode_atts(
+\t\t\tarray(
+\t\t\t\t'id'               => 0,
+\t\t\t\t'title'            => 'true',
+\t\t\t\t'description'      => 'true',
+\t\t\t\t'ajax'             => 'true',
+\t\t\t\t'theme_override'   => '',
+\t\t\t\t'accent_override'  => '',
+\t\t\t\t'surface_override' => '',
+\t\t\t\t'radius_override'  => '',
+\t\t\t\t'pad_override'     => '',
+\t\t\t),
+\t\t\t$atts,
+\t\t\t'${prefix}'
+\t\t);
 \t\t$form_id = absint( $atts['id'] );
 \t\tif ( ! $form_id ) {
 \t\t\treturn '<p class="ff-error">' . esc_html__( 'FormaForge: Missing form ID.', '${slug}' ) . '</p>';
 \t\t}
 
-\t\tglobal $wpdb;
-\t\t$table = $wpdb->prefix . '${prefix}_forms';
-\t\t$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE id = %d AND status = 'active'", $form_id ), ARRAY_A );
+\t\t$row = FF_Cache::get_form( $form_id, true );
 \t\tif ( ! $row ) {
 \t\t\treturn '<p class="ff-error">' . esc_html__( 'FormaForge: Form not found or inactive.', '${slug}' ) . '</p>';
 \t\t}
 
-\t\t$schema   = json_decode( $row['schema_json'], true );
-\t\t$schema   = is_array( $schema ) ? $schema : array();
+\t\t$schema   = isset( $row['schema'] ) && is_array( $row['schema'] ) ? $row['schema'] : array();
 \t\t$settings = $schema['settings'] ?? array();
 
 \t\tif ( ! empty( $settings['requireLogin'] ) && ! is_user_logged_in() ) {
 \t\t\treturn '<p class="ff-error">' . esc_html__( 'You must be signed in to submit this form.', '${slug}' ) . '</p>';
 \t\t}
 
-\t\t$policy   = FF_Recaptcha::resolve_form_policy( $schema, $form_id );
-\t\t$site_key = FF_Recaptcha::get_site_key();
+\t\t$theme           = self::resolve_theme( is_array( $settings ) ? $settings : array(), $atts );
+\t\t$label_style     = $theme['label_style'];
+\t\t$is_floating_lbl = ( 'floating_inside' === $label_style || 'floating_notch' === $label_style );
+\t\t$label_css_class = str_replace( '_', '-', $label_style );
+\t\t$form_classes    = sprintf(
+\t\t\t'ff-form ff-theme-%s ff-input-%s ff-btn-%s ff-label-%s',
+\t\t\t$theme['preset'],
+\t\t\t$theme['input_style'],
+\t\t\t$theme['button_style'],
+\t\t\t$label_css_class
+\t\t);
+
+\t\t$policy          = FF_Recaptcha::resolve_form_policy( $schema, $form_id );
+\t\t$site_key        = FF_Recaptcha::get_site_key();
+\t\t$antispam        = FF_AntiSpam::resolve_form_policy( $schema );
+\t\t$ts_token        = FF_AntiSpam::create_time_token( $form_id );
+\t\t$ts_site_key     = FF_AntiSpam::get_turnstile_site_key();
+\t\t$hc_site_key     = FF_AntiSpam::get_hcaptcha_site_key();
+\t\t$math_challenge  = 'math' === $antispam['challenge_provider'] ? FF_AntiSpam::create_math_challenge( $form_id ) : null;
+\t\t$defer_args      = array( 'in_footer' => true, 'strategy' => 'defer' );
 
 \t\tif ( ! empty( $policy['enabled'] ) && '' !== $site_key ) {
+\t\t\tself::$preconnect_origins['https://www.google.com'] = true;
 \t\t\t$rc_src = 'v3' === $policy['version']
 \t\t\t\t? add_query_arg( 'render', rawurlencode( $site_key ), 'https://www.google.com/recaptcha/api.js' )
 \t\t\t\t: 'https://www.google.com/recaptcha/api.js';
-\t\t\twp_enqueue_script( 'google-recaptcha', $rc_src, array(), null, true );
+\t\t\twp_enqueue_script( 'google-recaptcha', $rc_src, array(), null, $defer_args );
+\t\t}
+
+\t\tif ( 'turnstile' === $antispam['challenge_provider'] && '' !== $ts_site_key ) {
+\t\t\tself::$preconnect_origins['https://challenges.cloudflare.com'] = true;
+\t\t\twp_enqueue_script( 'cloudflare-turnstile', 'https://challenges.cloudflare.com/turnstile/v0/api.js', array(), null, $defer_args );
+\t\t}
+\t\tif ( 'hcaptcha' === $antispam['challenge_provider'] && '' !== $hc_site_key ) {
+\t\t\tself::$preconnect_origins['https://js.hcaptcha.com'] = true;
+\t\t\twp_enqueue_script( 'hcaptcha-api', 'https://js.hcaptcha.com/1/api.js', array(), null, $defer_args );
 \t\t}
 
 \t\twp_enqueue_style( '${slug}-frontend' );
@@ -1091,6 +1823,7 @@ class FF_Renderer {
 \t\t\t\t'nonce'           => wp_create_nonce( '${prefix}_submit' ),
 \t\t\t\t'recaptchaKey'    => $site_key,
 \t\t\t\t'recaptchaPolicy' => $policy,
+\t\t\t\t'challengeProvider' => $antispam['challenge_provider'],
 \t\t\t)
 \t\t);
 
@@ -1112,9 +1845,11 @@ class FF_Renderer {
 
 \t\tob_start();
 \t\t?>
-\t\t<form class="ff-form" data-form-id="<?php echo esc_attr( (string) $form_id ); ?>" data-ajax="<?php echo esc_attr( $atts['ajax'] ); ?>" data-ff-schema="<?php echo esc_attr( (string) $client_schema ); ?>" data-recaptcha-version="<?php echo esc_attr( ! empty( $policy['enabled'] ) ? $policy['version'] : 'none' ); ?>" data-recaptcha-action="<?php echo esc_attr( $policy['action'] ); ?>" method="post" novalidate>
+\t\t<form class="<?php echo esc_attr( $form_classes ); ?>" style="<?php echo esc_attr( $theme['css_vars'] ); ?>" data-form-id="<?php echo esc_attr( (string) $form_id ); ?>" data-ajax="<?php echo esc_attr( $atts['ajax'] ); ?>" data-ff-schema="<?php echo esc_attr( (string) $client_schema ); ?>" data-recaptcha-version="<?php echo esc_attr( ! empty( $policy['enabled'] ) ? $policy['version'] : 'none' ); ?>" data-recaptcha-action="<?php echo esc_attr( $policy['action'] ); ?>" method="post" novalidate>
 \t\t\t<?php wp_nonce_field( '${prefix}_submit', '_ff_nonce' ); ?>
 \t\t\t<input type="hidden" name="form_id" value="<?php echo esc_attr( (string) $form_id ); ?>" />
+\t\t\t<input type="hidden" name="_ff_ts" value="<?php echo esc_attr( $ts_token['ts'] ); ?>" />
+\t\t\t<input type="hidden" name="_ff_ts_sig" value="<?php echo esc_attr( $ts_token['sig'] ); ?>" />
 \t\t\t<input type="hidden" name="g-recaptcha-response" value="" class="ff-recaptcha-token" />
 ${
   config.enableHoneypot
@@ -1284,33 +2019,89 @@ ${
 \t\t\t\t\t\t\t\t<span class="ff-repeater-count"><?php echo esc_html( $min_rows . ' / ' . $max_rows . ' rows' ); ?></span>
 \t\t\t\t\t\t\t</div>
 \t\t\t\t\t\t</div>
-\t\t\t\t\t<?php else : ?>
-\t\t\t\t\t\t<label for="ff_<?php echo $fid; ?>"><?php echo $label; ?><?php echo ! empty( $field['required'] ) ? ' <span aria-hidden="true">*</span>' : ''; ?></label>
-\t\t\t\t\t\t<?php if ( 'textarea' === $type || 'address' === $type ) : ?>
-\t\t\t\t\t\t\t<textarea id="ff_<?php echo $fid; ?>" name="fields[<?php echo $fid; ?>]" placeholder="<?php echo $ph; ?>" <?php echo $req; ?>><?php echo esc_textarea( $field['defaultValue'] ?? '' ); ?></textarea>
-\t\t\t\t\t\t<?php elseif ( 'select' === $type || 'multiselect' === $type ) : ?>
-\t\t\t\t\t\t\t<select id="ff_<?php echo $fid; ?>" name="fields[<?php echo $fid; ?>]<?php echo 'multiselect' === $type ? '[]' : ''; ?>" <?php echo 'multiselect' === $type ? 'multiple' : ''; ?> <?php echo $req; ?>>
-\t\t\t\t\t\t\t\t<?php if ( 'select' === $type ) : ?><option value=""><?php esc_html_e( 'Select an option', '${slug}' ); ?></option><?php endif; ?>
-\t\t\t\t\t\t\t\t<?php foreach ( (array) ( $field['choices'] ?? array() ) as $choice ) : ?>
-\t\t\t\t\t\t\t\t\t<option value="<?php echo esc_attr( $choice['value'] ?? '' ); ?>"><?php echo esc_html( $choice['label'] ?? '' ); ?></option>
-\t\t\t\t\t\t\t\t<?php endforeach; ?>
-\t\t\t\t\t\t\t</select>
-\t\t\t\t\t\t<?php else :
-\t\t\t\t\t\t\t$html_type = 'text';
-\t\t\t\t\t\t\tif ( 'email' === $type ) { $html_type = 'email'; }
-\t\t\t\t\t\t\telseif ( 'phone' === $type ) { $html_type = 'tel'; }
-\t\t\t\t\t\t\telseif ( 'website' === $type ) { $html_type = 'url'; }
-\t\t\t\t\t\t\telseif ( 'date' === $type ) { $html_type = 'date'; }
-\t\t\t\t\t\t\telseif ( 'time' === $type ) { $html_type = 'time'; }
-\t\t\t\t\t\t\telseif ( 'file' === $type ) { $html_type = 'file'; }
-\t\t\t\t\t\t\telseif ( 'number' === $type || 'quantity' === $type ) { $html_type = 'number'; }
-\t\t\t\t\t\t?>
-\t\t\t\t\t\t\t<input id="ff_<?php echo $fid; ?>" type="<?php echo esc_attr( $html_type ); ?>" name="fields[<?php echo $fid; ?>]" value="<?php echo 'file' === $html_type ? '' : $def; ?>" placeholder="<?php echo $ph; ?>" <?php echo $req; ?> />
+\t\t\t\t\t<?php else :
+\t\t\t\t\t\t$float_types   = array( 'text', 'textarea', 'email', 'phone', 'number', 'website', 'date', 'time', 'select', 'name', 'address', 'quantity' );
+\t\t\t\t\t\t$use_floating  = $is_floating_lbl && in_array( $type, $float_types, true );
+\t\t\t\t\t\t$always_float  = in_array( $type, array( 'date', 'time', 'select' ), true );
+\t\t\t\t\t\t$effective_ph  = $use_floating ? ' ' : $ph;
+\t\t\t\t\t?>
+\t\t\t\t\t\t<?php if ( $use_floating ) : ?>
+\t\t\t\t\t\t\t<div class="ff-float-wrap<?php echo $always_float ? ' ff-float-always' : ''; ?>">
+\t\t\t\t\t\t\t\t<?php if ( 'textarea' === $type || 'address' === $type ) : ?>
+\t\t\t\t\t\t\t\t\t<textarea id="ff_<?php echo $fid; ?>" name="fields[<?php echo $fid; ?>]" placeholder=" " <?php echo $req; ?>><?php echo esc_textarea( $field['defaultValue'] ?? '' ); ?></textarea>
+\t\t\t\t\t\t\t\t<?php elseif ( 'select' === $type ) : ?>
+\t\t\t\t\t\t\t\t\t<select id="ff_<?php echo $fid; ?>" name="fields[<?php echo $fid; ?>]" <?php echo $req; ?>>
+\t\t\t\t\t\t\t\t\t\t<option value=""><?php esc_html_e( 'Select an option', '${slug}' ); ?></option>
+\t\t\t\t\t\t\t\t\t\t<?php foreach ( (array) ( $field['choices'] ?? array() ) as $choice ) : ?>
+\t\t\t\t\t\t\t\t\t\t\t<option value="<?php echo esc_attr( $choice['value'] ?? '' ); ?>"><?php echo esc_html( $choice['label'] ?? '' ); ?></option>
+\t\t\t\t\t\t\t\t\t\t<?php endforeach; ?>
+\t\t\t\t\t\t\t\t\t</select>
+\t\t\t\t\t\t\t\t<?php else :
+\t\t\t\t\t\t\t\t\t$html_type = 'text';
+\t\t\t\t\t\t\t\t\tif ( 'email' === $type ) { $html_type = 'email'; }
+\t\t\t\t\t\t\t\t\telseif ( 'phone' === $type ) { $html_type = 'tel'; }
+\t\t\t\t\t\t\t\t\telseif ( 'website' === $type ) { $html_type = 'url'; }
+\t\t\t\t\t\t\t\t\telseif ( 'date' === $type ) { $html_type = 'date'; }
+\t\t\t\t\t\t\t\t\telseif ( 'time' === $type ) { $html_type = 'time'; }
+\t\t\t\t\t\t\t\t\telseif ( 'number' === $type || 'quantity' === $type ) { $html_type = 'number'; }
+\t\t\t\t\t\t\t\t?>
+\t\t\t\t\t\t\t\t\t<input id="ff_<?php echo $fid; ?>" type="<?php echo esc_attr( $html_type ); ?>" name="fields[<?php echo $fid; ?>]" value="<?php echo $def; ?>" placeholder=" " <?php echo $req; ?> />
+\t\t\t\t\t\t\t\t<?php endif; ?>
+\t\t\t\t\t\t\t\t<label class="ff-float-label" for="ff_<?php echo $fid; ?>"><?php echo $label; ?><?php echo ! empty( $field['required'] ) ? ' <span aria-hidden="true">*</span>' : ''; ?></label>
+\t\t\t\t\t\t\t</div>
+\t\t\t\t\t\t<?php else : ?>
+\t\t\t\t\t\t\t<label for="ff_<?php echo $fid; ?>"><?php echo $label; ?><?php echo ! empty( $field['required'] ) ? ' <span aria-hidden="true">*</span>' : ''; ?></label>
+\t\t\t\t\t\t\t<?php if ( 'textarea' === $type || 'address' === $type ) : ?>
+\t\t\t\t\t\t\t\t<textarea id="ff_<?php echo $fid; ?>" name="fields[<?php echo $fid; ?>]" placeholder="<?php echo $effective_ph; ?>" <?php echo $req; ?>><?php echo esc_textarea( $field['defaultValue'] ?? '' ); ?></textarea>
+\t\t\t\t\t\t\t<?php elseif ( 'select' === $type || 'multiselect' === $type ) : ?>
+\t\t\t\t\t\t\t\t<select id="ff_<?php echo $fid; ?>" name="fields[<?php echo $fid; ?>]<?php echo 'multiselect' === $type ? '[]' : ''; ?>" <?php echo 'multiselect' === $type ? 'multiple' : ''; ?> <?php echo $req; ?>>
+\t\t\t\t\t\t\t\t\t<?php if ( 'select' === $type ) : ?><option value=""><?php esc_html_e( 'Select an option', '${slug}' ); ?></option><?php endif; ?>
+\t\t\t\t\t\t\t\t\t<?php foreach ( (array) ( $field['choices'] ?? array() ) as $choice ) : ?>
+\t\t\t\t\t\t\t\t\t\t<option value="<?php echo esc_attr( $choice['value'] ?? '' ); ?>"><?php echo esc_html( $choice['label'] ?? '' ); ?></option>
+\t\t\t\t\t\t\t\t\t<?php endforeach; ?>
+\t\t\t\t\t\t\t\t</select>
+\t\t\t\t\t\t\t<?php else :
+\t\t\t\t\t\t\t\t$html_type = 'text';
+\t\t\t\t\t\t\t\tif ( 'email' === $type ) { $html_type = 'email'; }
+\t\t\t\t\t\t\t\telseif ( 'phone' === $type ) { $html_type = 'tel'; }
+\t\t\t\t\t\t\t\telseif ( 'website' === $type ) { $html_type = 'url'; }
+\t\t\t\t\t\t\t\telseif ( 'date' === $type ) { $html_type = 'date'; }
+\t\t\t\t\t\t\t\telseif ( 'time' === $type ) { $html_type = 'time'; }
+\t\t\t\t\t\t\t\telseif ( 'file' === $type ) { $html_type = 'file'; }
+\t\t\t\t\t\t\t\telseif ( 'number' === $type || 'quantity' === $type ) { $html_type = 'number'; }
+\t\t\t\t\t\t\t?>
+\t\t\t\t\t\t\t\t<input id="ff_<?php echo $fid; ?>" type="<?php echo esc_attr( $html_type ); ?>" name="fields[<?php echo $fid; ?>]" value="<?php echo 'file' === $html_type ? '' : $def; ?>" placeholder="<?php echo $effective_ph; ?>" <?php echo $req; ?> />
+\t\t\t\t\t\t\t<?php endif; ?>
 \t\t\t\t\t\t<?php endif; ?>
 \t\t\t\t\t<?php endif; ?>
 \t\t\t\t\t<?php if ( ! empty( $field['description'] ) ) : ?><p class="ff-field-desc"><?php echo esc_html( $field['description'] ); ?></p><?php endif; ?>
 \t\t\t\t</div>
 \t\t\t<?php endforeach; ?>
+\t\t\t<?php if ( $is_last && 'turnstile' === $antispam['challenge_provider'] ) : ?>
+\t\t\t\t<div class="ff-field ff-width-full">
+\t\t\t\t\t<?php if ( $is_editor_preview || '' === $ts_site_key ) : ?>
+\t\t\t\t\t\t<div class="ff-recaptcha-editor-notice"><?php esc_html_e( 'Cloudflare Turnstile verification will appear here on the live page.', '${slug}' ); ?></div>
+\t\t\t\t\t<?php else : ?>
+\t\t\t\t\t\t<div class="cf-turnstile" data-sitekey="<?php echo esc_attr( $ts_site_key ); ?>" data-theme="<?php echo esc_attr( $antispam['turnstile_theme'] ); ?>"></div>
+\t\t\t\t\t<?php endif; ?>
+\t\t\t\t</div>
+\t\t\t<?php endif; ?>
+\t\t\t<?php if ( $is_last && 'hcaptcha' === $antispam['challenge_provider'] ) : ?>
+\t\t\t\t<div class="ff-field ff-width-full">
+\t\t\t\t\t<?php if ( $is_editor_preview || '' === $hc_site_key ) : ?>
+\t\t\t\t\t\t<div class="ff-recaptcha-editor-notice"><?php esc_html_e( 'hCaptcha verification will appear here on the live page.', '${slug}' ); ?></div>
+\t\t\t\t\t<?php else : ?>
+\t\t\t\t\t\t<div class="h-captcha" data-sitekey="<?php echo esc_attr( $hc_site_key ); ?>" data-theme="<?php echo esc_attr( $antispam['hcaptcha_theme'] ); ?>" data-size="<?php echo esc_attr( $antispam['hcaptcha_size'] ); ?>"></div>
+\t\t\t\t\t<?php endif; ?>
+\t\t\t\t</div>
+\t\t\t<?php endif; ?>
+\t\t\t<?php if ( $is_last && 'math' === $antispam['challenge_provider'] && is_array( $math_challenge ) ) : ?>
+\t\t\t\t<div class="ff-field ff-width-full ff-math-challenge">
+\t\t\t\t\t<label for="ff_math_<?php echo esc_attr( (string) $form_id ); ?>"><?php echo esc_html( $math_challenge['question'] ); ?> <span aria-hidden="true">*</span></label>
+\t\t\t\t\t<input id="ff_math_<?php echo esc_attr( (string) $form_id ); ?>" type="text" inputmode="numeric" name="_ff_math_answer" required aria-required="true" placeholder="<?php esc_attr_e( 'Enter numeric answer', '${slug}' ); ?>" />
+\t\t\t\t\t<input type="hidden" name="_ff_math_sig" value="<?php echo esc_attr( $math_challenge['sig'] ); ?>" />
+\t\t\t\t</div>
+\t\t\t<?php endif; ?>
 \t\t\t<?php if ( $is_last && ! $rendered_widget && ! empty( $policy['enabled'] ) && 'v2_checkbox' === $policy['version'] && '' !== $site_key ) : ?>
 \t\t\t\t<div class="ff-field ff-width-full">
 \t\t\t\t\t<div class="g-recaptcha" data-sitekey="<?php echo esc_attr( $site_key ); ?>" data-theme="<?php echo esc_attr( $policy['theme'] ); ?>" data-size="<?php echo esc_attr( $policy['size'] ); ?>"></div>
@@ -1364,7 +2155,15 @@ class FF_Submissions {
 \t\t$form_id = absint( $_POST['form_id'] ?? 0 );
 \t\t$raw     = isset( $_POST['fields'] ) && is_array( $_POST['fields'] ) ? wp_unslash( $_POST['fields'] ) : array();
 \t\t$token   = sanitize_text_field( wp_unslash( $_POST['g-recaptcha-response'] ?? '' ) );
-\t\t$result  = self::process_submission( $form_id, $raw, $token );
+\t\t$meta    = array(
+\t\t\t'ts'              => sanitize_text_field( wp_unslash( $_POST['_ff_ts'] ?? '' ) ),
+\t\t\t'ts_sig'          => sanitize_text_field( wp_unslash( $_POST['_ff_ts_sig'] ?? '' ) ),
+\t\t\t'turnstile_token' => sanitize_text_field( wp_unslash( $_POST['cf-turnstile-response'] ?? '' ) ),
+\t\t\t'hcaptcha_token'  => sanitize_text_field( wp_unslash( $_POST['h-captcha-response'] ?? '' ) ),
+\t\t\t'math_answer'     => sanitize_text_field( wp_unslash( $_POST['_ff_math_answer'] ?? '' ) ),
+\t\t\t'math_sig'        => sanitize_text_field( wp_unslash( $_POST['_ff_math_sig'] ?? '' ) ),
+\t\t);
+\t\t$result  = self::process_submission( $form_id, $raw, $token, $meta );
 
 \t\tif ( is_wp_error( $result ) ) {
 \t\t\twp_send_json_error( array( 'message' => $result->get_error_message() ), 400 );
@@ -1448,19 +2247,26 @@ class FF_Submissions {
 \t\t);
 \t}
 
-\tpublic static function process_submission( int $form_id, array $raw_values, string $recaptcha_token = '' ) {
+\tpublic static function process_submission( int $form_id, array $raw_values, string $recaptcha_token = '', array $antispam_meta = array() ) {
 \t\tglobal $wpdb;
 \t\t$forms_table   = $wpdb->prefix . '${prefix}_forms';
 \t\t$entries_table = $wpdb->prefix . '${prefix}_entries';
 
-\t\t$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$forms_table} WHERE id = %d", $form_id ), ARRAY_A );
+\t\t$row = FF_Cache::get_form( $form_id, false );
 \t\tif ( ! $row ) {
 \t\t\treturn new WP_Error( 'ff_not_found', __( 'Form not found.', '${slug}' ) );
 \t\t}
 
-\t\t$schema   = json_decode( $row['schema_json'], true );
-\t\t$schema   = is_array( $schema ) ? $schema : array();
+\t\tif ( ( $row['status'] ?? 'active' ) !== 'active' ) {
+\t\t\treturn new WP_Error( 'ff_inactive', __( 'This form is not currently accepting submissions.', '${slug}' ) );
+\t\t}
+
+\t\t$schema   = isset( $row['schema'] ) && is_array( $row['schema'] ) ? $row['schema'] : array();
 \t\t$settings = $schema['settings'] ?? array();
+
+\t\tif ( ! empty( $settings['requireLogin'] ) && ! is_user_logged_in() ) {
+\t\t\treturn new WP_Error( 'ff_login_required', __( 'You must be logged in to submit this form.', '${slug}' ) );
+\t\t}
 
 \t\tif ( ! empty( $settings['limitEntries'] ) && ! empty( $settings['maxEntries'] ) ) {
 \t\t\t$existing_count = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$entries_table} WHERE form_id = %d", $form_id ) );
@@ -1469,16 +2275,21 @@ class FF_Submissions {
 \t\t\t}
 \t\t}
 
-\t\t$policy        = FF_Recaptcha::resolve_form_policy( $schema, $form_id );
-\t\t$captcha_check = FF_Recaptcha::verify_token( $recaptcha_token, $policy );
-\t\tif ( is_wp_error( $captcha_check ) ) {
-\t\t\treturn $captcha_check;
-\t\t}
-
 \t\t$clean = array();
 \t\tforeach ( $raw_values as $k => $v ) {
 \t\t\t$key = sanitize_key( (string) $k );
 \t\t\t$clean[ $key ] = self::sanitize_field_value( $v );
+\t\t}
+
+\t\t$spam_check = FF_AntiSpam::verify_submission( $form_id, $schema, $clean, $antispam_meta );
+\t\tif ( is_wp_error( $spam_check ) ) {
+\t\t\treturn $spam_check;
+\t\t}
+
+\t\t$policy        = FF_Recaptcha::resolve_form_policy( $schema, $form_id );
+\t\t$captcha_check = FF_Recaptcha::verify_token( $recaptcha_token, $policy );
+\t\tif ( is_wp_error( $captcha_check ) ) {
+\t\t\treturn $captcha_check;
 \t\t}
 
 \t\t$calculated_total = null;
@@ -1488,20 +2299,25 @@ class FF_Submissions {
 \t\t\t}
 \t\t}
 
-\t\t$wpdb->insert(
-\t\t\t$entries_table,
-\t\t\tarray(
-\t\t\t\t'form_id'          => $form_id,
-\t\t\t\t'status'           => 'unread',
-\t\t\t\t'is_starred'       => 0,
-\t\t\t\t'calculated_total' => $calculated_total,
-\t\t\t\t'captcha_score'    => $captcha_check['score'],
-\t\t\t\t'entry_json'       => wp_json_encode( $clean ),
-\t\t\t\t'source_url'       => esc_url_raw( wp_get_referer() ?: home_url() ),
-\t\t\t\t'user_agent'       => sanitize_text_field( substr( $_SERVER['HTTP_USER_AGENT'] ?? '', 0, 250 ) ),
-\t\t\t),
-\t\t\tarray( '%d', '%s', '%d', '%f', '%f', '%s', '%s', '%s' )
+\t\t$insert_data    = array(
+\t\t\t'form_id'    => $form_id,
+\t\t\t'status'     => 'unread',
+\t\t\t'is_starred' => 0,
+\t\t\t'entry_json' => wp_json_encode( $clean ),
+\t\t\t'source_url' => esc_url_raw( wp_get_referer() ?: home_url() ),
+\t\t\t'user_agent' => sanitize_text_field( substr( $_SERVER['HTTP_USER_AGENT'] ?? '', 0, 250 ) ),
 \t\t);
+\t\t$insert_formats = array( '%d', '%s', '%d', '%s', '%s', '%s' );
+\t\tif ( null !== $calculated_total ) {
+\t\t\t$insert_data['calculated_total'] = $calculated_total;
+\t\t\t$insert_formats[]                = '%f';
+\t\t}
+\t\tif ( null !== $captcha_check['score'] ) {
+\t\t\t$insert_data['captcha_score'] = (float) $captcha_check['score'];
+\t\t\t$insert_formats[]             = '%f';
+\t\t}
+
+\t\t$wpdb->insert( $entries_table, $insert_data, $insert_formats );
 
 \t\t$entry_id = (int) $wpdb->insert_id;
 
@@ -1584,6 +2400,10 @@ class FF_Rest_Api {
 \t\treturn current_user_can( 'manage_options' );
 \t}
 
+\tpublic static function can_update_plugins(): bool {
+\t\treturn current_user_can( 'update_plugins' );
+\t}
+
 \tpublic static function register_routes(): void {
 \t\t$ns = '${slug}/v1';
 
@@ -1623,6 +2443,11 @@ class FF_Rest_Api {
 \t\t\t'methods' => 'GET', 'callback' => array( __CLASS__, 'export_forms' ), 'permission_callback' => array( __CLASS__, 'can_manage' ),
 \t\t) );
 
+\t\tregister_rest_route( $ns, '/settings/antispam', array(
+\t\t\tarray( 'methods' => 'GET',  'callback' => array( __CLASS__, 'get_antispam_settings' ),  'permission_callback' => array( __CLASS__, 'can_manage' ) ),
+\t\t\tarray( 'methods' => 'POST', 'callback' => array( __CLASS__, 'save_antispam_settings' ), 'permission_callback' => array( __CLASS__, 'can_manage' ) ),
+\t\t) );
+
 \t\tregister_rest_route( $ns, '/settings/recaptcha', array(
 \t\t\tarray( 'methods' => 'GET',  'callback' => array( __CLASS__, 'get_recaptcha_settings' ),  'permission_callback' => array( __CLASS__, 'can_manage' ) ),
 \t\t\tarray( 'methods' => 'POST', 'callback' => array( __CLASS__, 'save_recaptcha_settings' ), 'permission_callback' => array( __CLASS__, 'can_manage' ) ),
@@ -1635,6 +2460,15 @@ class FF_Rest_Api {
 
 \t\tregister_rest_route( $ns, '/settings/mailer/test', array(
 \t\t\t'methods' => 'POST', 'callback' => array( __CLASS__, 'send_test_email' ), 'permission_callback' => array( __CLASS__, 'can_manage' ),
+\t\t) );
+
+\t\tregister_rest_route( $ns, '/settings/updater', array(
+\t\t\tarray( 'methods' => 'GET',  'callback' => array( __CLASS__, 'get_updater_settings' ),  'permission_callback' => array( __CLASS__, 'can_manage' ) ),
+\t\t\tarray( 'methods' => 'POST', 'callback' => array( __CLASS__, 'save_updater_settings' ), 'permission_callback' => array( __CLASS__, 'can_manage' ) ),
+\t\t) );
+
+\t\tregister_rest_route( $ns, '/updater/check', array(
+\t\t\t'methods' => 'POST', 'callback' => array( __CLASS__, 'check_plugin_updates' ), 'permission_callback' => array( __CLASS__, 'can_update_plugins' ),
 \t\t) );
 
 \t\tregister_rest_route( $ns, '/mail-logs', array(
@@ -1727,13 +2561,16 @@ ${
 \t\t\tarray( '%s', '%s', '%s' ),
 \t\t\tarray( '%d' )
 \t\t);
+\t\tFF_Cache::invalidate_form( $id );
 \t\treturn new WP_REST_Response( array( 'id' => $id, 'title' => $title, 'status' => $status ), 200 );
 \t}
 
 \tpublic static function delete_form( WP_REST_Request $request ): WP_REST_Response {
 \t\tglobal $wpdb;
 \t\t$table = $wpdb->prefix . '${prefix}_forms';
-\t\t$wpdb->delete( $table, array( 'id' => absint( $request['id'] ) ), array( '%d' ) );
+\t\t$id    = absint( $request['id'] );
+\t\t$wpdb->delete( $table, array( 'id' => $id ), array( '%d' ) );
+\t\tFF_Cache::invalidate_form( $id );
 \t\treturn new WP_REST_Response( array( 'deleted' => true ), 200 );
 \t}
 
@@ -1750,6 +2587,7 @@ ${
 \t\t\tarray( 'title' => $copy_title, 'source' => $row['source'], 'status' => 'draft', 'schema_json' => $row['schema_json'] ),
 \t\t\tarray( '%s', '%s', '%s', '%s' )
 \t\t);
+\t\tFF_Cache::invalidate_form( (int) $wpdb->insert_id );
 \t\treturn new WP_REST_Response( array( 'id' => (int) $wpdb->insert_id, 'title' => $copy_title ), 201 );
 \t}
 
@@ -1872,6 +2710,41 @@ ${
 \t\treturn new WP_REST_Response( array( 'generator' => 'formaforge', 'formaforgeVersion' => ${constPrefix}_VERSION, 'exportedAt' => gmdate( 'c' ), 'forms' => $forms ), 200 );
 \t}
 
+\tpublic static function get_antispam_settings(): WP_REST_Response {
+\t\t$opts = FF_AntiSpam::get_settings();
+\t\treturn new WP_REST_Response( array(
+\t\t\t'challenge_provider'        => $opts['challenge_provider'],
+\t\t\t'turnstile_mode'            => $opts['turnstile_mode'],
+\t\t\t'turnstile_theme'           => $opts['turnstile_theme'],
+\t\t\t'turnstile_site_key'        => FF_AntiSpam::get_turnstile_site_key(),
+\t\t\t'has_turnstile_secret'      => '' !== FF_AntiSpam::get_turnstile_secret_key(),
+\t\t\t'turnstile_const'           => defined( '${constPrefix}_TURNSTILE_SITE_KEY' ) && defined( '${constPrefix}_TURNSTILE_SECRET_KEY' ),
+\t\t\t'hcaptcha_theme'            => $opts['hcaptcha_theme'],
+\t\t\t'hcaptcha_size'             => $opts['hcaptcha_size'],
+\t\t\t'hcaptcha_site_key'         => FF_AntiSpam::get_hcaptcha_site_key(),
+\t\t\t'has_hcaptcha_secret'       => '' !== FF_AntiSpam::get_hcaptcha_secret_key(),
+\t\t\t'hcaptcha_const'            => defined( '${constPrefix}_HCAPTCHA_SITE_KEY' ) && defined( '${constPrefix}_HCAPTCHA_SECRET_KEY' ),
+\t\t\t'time_trap_enabled'         => ! empty( $opts['time_trap_enabled'] ),
+\t\t\t'min_submit_seconds'        => (int) $opts['min_submit_seconds'],
+\t\t\t'rate_limit_enabled'        => ! empty( $opts['rate_limit_enabled'] ),
+\t\t\t'rate_limit_max'            => (int) $opts['rate_limit_max'],
+\t\t\t'rate_limit_window_minutes' => (int) $opts['rate_limit_window_minutes'],
+\t\t\t'keyword_blocklist_enabled' => ! empty( $opts['keyword_blocklist_enabled'] ),
+\t\t\t'blocked_keywords'          => (string) $opts['blocked_keywords'],
+\t\t\t'block_disposable_emails'   => ! empty( $opts['block_disposable_emails'] ),
+\t\t\t'max_links_allowed'         => (int) $opts['max_links_allowed'],
+\t\t\t'akismet_enabled'           => ! empty( $opts['akismet_enabled'] ),
+\t\t\t'akismet_active'            => class_exists( 'Akismet' ),
+\t\t), 200 );
+\t}
+
+\tpublic static function save_antispam_settings( WP_REST_Request $request ): WP_REST_Response {
+\t\t$clean = FF_AntiSpam::sanitize_settings( (array) $request->get_json_params() );
+\t\tupdate_option( '${prefix}_antispam_settings', $clean );
+\t\tFF_Cache::invalidate_option( '${prefix}_antispam_settings' );
+\t\treturn self::get_antispam_settings();
+\t}
+
 \tpublic static function get_recaptcha_settings(): WP_REST_Response {
 \t\t$opts = FF_Recaptcha::get_global_settings();
 \t\treturn new WP_REST_Response( array(
@@ -1890,6 +2763,7 @@ ${
 \tpublic static function save_recaptcha_settings( WP_REST_Request $request ): WP_REST_Response {
 \t\t$clean = FF_Recaptcha::sanitize_settings( (array) $request->get_json_params() );
 \t\tupdate_option( '${prefix}_recaptcha_settings', $clean );
+\t\tFF_Cache::invalidate_option( '${prefix}_recaptcha_settings' );
 \t\treturn self::get_recaptcha_settings();
 \t}
 
@@ -1922,12 +2796,13 @@ ${
 \tpublic static function save_mailer_settings( WP_REST_Request $request ): WP_REST_Response {
 \t\t$clean = FF_Mailer::sanitize_settings( (array) $request->get_json_params() );
 \t\tupdate_option( '${prefix}_mailer_settings', $clean );
+\t\tFF_Cache::invalidate_option( '${prefix}_mailer_settings' );
 \t\treturn self::get_mailer_settings();
 \t}
 
 \tpublic static function send_test_email( WP_REST_Request $request ): WP_REST_Response {
 \t\t$to  = sanitize_email( (string) $request->get_param( 'to' ) ?: get_option( 'admin_email' ) );
-\t\t$res = FF_Mailer::send( $to, '${config.pluginName} Test Email', 'Your Mailgun / SMTP configuration is active and delivering notifications.' );
+\t\t$res = FF_Mailer::send( $to, '${phpSingleQuoteEscape(config.pluginName)} Test Email', 'Your Mailgun / SMTP configuration is active and delivering notifications.' );
 \t\treturn new WP_REST_Response( $res, $res['ok'] ? 200 : 400 );
 \t}
 
@@ -1941,13 +2816,54 @@ ${
 \t\treturn new WP_REST_Response( array( 'cleared' => true ), 200 );
 \t}
 
+\tpublic static function get_updater_settings(): WP_REST_Response {
+\t\treturn new WP_REST_Response( FF_Updater::get_status(), 200 );
+\t}
+
+\tpublic static function save_updater_settings( WP_REST_Request $request ): WP_REST_Response {
+\t\t$params       = (array) $request->get_json_params();
+\t\t$manifest_raw = isset( $params['manifest_url'] ) ? trim( (string) $params['manifest_url'] ) : '';
+\t\t$normalized   = '' === $manifest_raw ? '' : FF_Updater::normalize_drive_url( $manifest_raw );
+\t\tif ( '' !== $manifest_raw && '' === $normalized ) {
+\t\t\treturn new WP_REST_Response(
+\t\t\t\tarray( 'message' => __( 'Enter a valid Google Drive file link (HTTPS on drive.google.com, drive.usercontent.google.com, or docs.google.com). Folder links are not supported.', '${slug}' ) ),
+\t\t\t\t400
+\t\t\t);
+\t\t}
+\t\t$params['manifest_url'] = $normalized;
+\t\t$clean                  = FF_Updater::sanitize_settings( $params );
+\t\tupdate_option( '${prefix}_updater_settings', $clean );
+\t\tFF_Cache::invalidate_option( '${prefix}_updater_settings' );
+\t\tdelete_site_transient( FF_Updater::TRANSIENT_KEY );
+\t\t$status              = FF_Updater::get_status();
+\t\t$status['converted'] = ( '' !== $normalized && $normalized !== $manifest_raw );
+\t\treturn new WP_REST_Response( $status, 200 );
+\t}
+
+\tpublic static function check_plugin_updates(): WP_REST_Response {
+\t\t$status = FF_Updater::force_check();
+\t\treturn new WP_REST_Response( $status, 200 );
+\t}
+
 \tpublic static function submit_form( WP_REST_Request $request ): WP_REST_Response {
+\t\tif ( ! empty( $request->get_param( '_ff_hp_email' ) ) ) {
+\t\t\treturn new WP_REST_Response( array( 'message' => __( 'Thank you for your submission.', '${slug}' ) ), 200 );
+\t\t}
 \t\t$form_id = absint( $request->get_param( 'form_id' ) );
 \t\t$fields  = (array) $request->get_param( 'fields' );
 \t\t$token   = sanitize_text_field( (string) $request->get_param( 'recaptcha_token' ) );
-\t\t$res     = FF_Submissions::process_submission( $form_id, $fields, $token );
+\t\t$meta    = array(
+\t\t\t'ts'              => sanitize_text_field( (string) $request->get_param( '_ff_ts' ) ),
+\t\t\t'ts_sig'          => sanitize_text_field( (string) $request->get_param( '_ff_ts_sig' ) ),
+\t\t\t'turnstile_token' => sanitize_text_field( (string) $request->get_param( 'cf-turnstile-response' ) ),
+\t\t\t'hcaptcha_token'  => sanitize_text_field( (string) $request->get_param( 'h-captcha-response' ) ),
+\t\t\t'math_answer'     => sanitize_text_field( (string) $request->get_param( '_ff_math_answer' ) ),
+\t\t\t'math_sig'        => sanitize_text_field( (string) $request->get_param( '_ff_math_sig' ) ),
+\t\t);
+\t\t$res     = FF_Submissions::process_submission( $form_id, $fields, $token, $meta );
 \t\tif ( is_wp_error( $res ) ) {
-\t\t\treturn new WP_REST_Response( array( 'error' => $res->get_error_message() ), 400 );
+\t\t\t$status = 'ff_login_required' === $res->get_error_code() ? 401 : ( 'ff_inactive' === $res->get_error_code() ? 403 : 400 );
+\t\t\treturn new WP_REST_Response( array( 'error' => $res->get_error_message() ), $status );
 \t\t}
 \t\treturn new WP_REST_Response( $res, 201 );
 \t}
@@ -1955,11 +2871,11 @@ ${
 `,
   });
 
-  // 8. Complete 6-Screen Native WP-Admin Suite (Forms, Form Builder, Entries, Import/Export, reCAPTCHA, Mail & SMTP)
+  // 8. Complete 7-Screen Native WP-Admin Suite (Forms, Form Builder, Entries, Import/Export, Anti-Spam, Mail & SMTP, Updates)
   files.push({
     path: `${slug}/includes/class-ff-admin.php`,
     language: 'php',
-    description: 'Registers all 6 native wp-admin menus (Forms, Form Builder, Entries, Import/Export, reCAPTCHA, Mail & SMTP) and mounts the zero-build interactive admin application.',
+    description: 'Registers all 7 native wp-admin menus (Forms, Form Builder, Entries, Import/Export, Anti-Spam, Mail & SMTP, Updates) and mounts the zero-build interactive admin application.',
     content: `<?php
 if ( ! defined( 'ABSPATH' ) ) {
 \texit;
@@ -1973,6 +2889,7 @@ class FF_Admin {
 \t\t'${slug}-import-export' => 'import-export',
 \t\t'${slug}-recaptcha'     => 'recaptcha',
 \t\t'${slug}-mailer'        => 'mailer',
+\t\t'${slug}-updates'       => 'updates',
 \t);
 
 \tpublic static function init(): void {
@@ -1981,13 +2898,14 @@ class FF_Admin {
 \t}
 
 \tpublic static function register_menu(): void {
-\t\tadd_menu_page( '${config.pluginName}', '${config.pluginName}', 'manage_options', '${slug}', array( __CLASS__, 'render_app' ), 'dashicons-feedback', 26 );
+\t\tadd_menu_page( '${phpSingleQuoteEscape(config.pluginName)}', '${phpSingleQuoteEscape(config.pluginName)}', 'manage_options', '${slug}', array( __CLASS__, 'render_app' ), 'dashicons-feedback', 26 );
 \t\tadd_submenu_page( '${slug}', __( 'Forms Library', '${slug}' ), __( 'All Forms', '${slug}' ), 'manage_options', '${slug}', array( __CLASS__, 'render_app' ) );
 \t\tadd_submenu_page( '${slug}', __( 'Form Builder', '${slug}' ), __( 'Form Builder', '${slug}' ), 'manage_options', '${slug}-builder', array( __CLASS__, 'render_app' ) );
 \t\tadd_submenu_page( '${slug}', __( 'Entries Ledger', '${slug}' ), __( 'Entries', '${slug}' ), 'manage_options', '${slug}-entries', array( __CLASS__, 'render_app' ) );
 \t\tadd_submenu_page( '${slug}', __( 'Import & Export', '${slug}' ), __( 'Import / Export', '${slug}' ), 'manage_options', '${slug}-import-export', array( __CLASS__, 'render_app' ) );
-\t\tadd_submenu_page( '${slug}', __( 'Google reCAPTCHA Settings', '${slug}' ), __( 'reCAPTCHA', '${slug}' ), 'manage_options', '${slug}-recaptcha', array( __CLASS__, 'render_app' ) );
+\t\tadd_submenu_page( '${slug}', __( 'Anti-Spam & CAPTCHA Settings', '${slug}' ), __( 'Anti-Spam', '${slug}' ), 'manage_options', '${slug}-recaptcha', array( __CLASS__, 'render_app' ) );
 \t\tadd_submenu_page( '${slug}', __( 'Mailgun & SMTP Settings', '${slug}' ), __( 'Mail & SMTP', '${slug}' ), 'manage_options', '${slug}-mailer', array( __CLASS__, 'render_app' ) );
+\t\tadd_submenu_page( '${slug}', __( 'Plugin Updates & Google Drive Feed', '${slug}' ), __( 'Updates', '${slug}' ), 'manage_options', '${slug}-updates', array( __CLASS__, 'render_app' ) );
 \t}
 
 \tpublic static function enqueue_admin_assets(): void {
@@ -2001,13 +2919,15 @@ class FF_Admin {
 \t\t\t'${slug}-admin',
 \t\t\t'FormaForgeAdminConfig',
 \t\t\tarray(
-\t\t\t\t'restUrl'       => esc_url_raw( rest_url( '${slug}/v1' ) ),
-\t\t\t\t'nonce'         => wp_create_nonce( 'wp_rest' ),
-\t\t\t\t'pluginName'    => '${config.pluginName}',
-\t\t\t\t'pluginVersion' => ${constPrefix}_VERSION,
-\t\t\t\t'initialRoute'  => self::$page_routes[ $page ],
-\t\t\t\t'initialFormId' => isset( $_GET['form_id'] ) ? absint( $_GET['form_id'] ) : 0,
-\t\t\t\t'adminEmail'    => (string) get_option( 'admin_email' ),
+\t\t\t\t'restUrl'          => esc_url_raw( rest_url( '${slug}/v1' ) ),
+\t\t\t\t'nonce'            => wp_create_nonce( 'wp_rest' ),
+\t\t\t\t'pluginName'       => '${phpSingleQuoteEscape(config.pluginName)}',
+\t\t\t\t'pluginVersion'    => ${constPrefix}_VERSION,
+\t\t\t\t'initialRoute'     => self::$page_routes[ $page ],
+\t\t\t\t'initialFormId'    => isset( $_GET['form_id'] ) ? absint( $_GET['form_id'] ) : 0,
+\t\t\t\t'adminEmail'       => (string) get_option( 'admin_email' ),
+\t\t\t\t'pluginsUrl'       => esc_url_raw( admin_url( 'plugins.php' ) ),
+\t\t\t\t'canUpdatePlugins' => current_user_can( 'update_plugins' ),
 \t\t\t)
 \t\t);
 \t}
@@ -2022,11 +2942,392 @@ class FF_Admin {
 `,
   });
 
+  // 8b. Native WordPress 6.8 Google Drive Auto-Updater (FF_Updater)
+  files.push({
+    path: `${slug}/includes/class-ff-updater.php`,
+    language: 'php',
+    description: 'Native WordPress 6.8 plugin auto-updater hooked into pre_set_site_transient_update_plugins, no_update (auto-updates toggle), plugins_api changelog modal, upgrader_pre_download SHA-256 verification, and upgrader_source_selection slug normalization.',
+    content: `<?php
+if ( ! defined( 'ABSPATH' ) ) {
+\texit;
+}
+
+class FF_Updater {
+\tconst OPTION_KEY    = '${prefix}_updater_settings';
+\tconst TRANSIENT_KEY = '${prefix}_remote_update_manifest';
+\tconst CACHE_TTL     = 21600; // 6 hours.
+
+\tpublic static function init(): void {
+\t\tadd_filter( 'pre_set_site_transient_update_plugins', array( __CLASS__, 'inject_update' ) );
+\t\tadd_filter( 'plugins_api', array( __CLASS__, 'plugin_info' ), 10, 3 );
+\t\tadd_filter( 'upgrader_pre_download', array( __CLASS__, 'verify_downloaded_package' ), 10, 3 );
+\t\tadd_filter( 'upgrader_source_selection', array( __CLASS__, 'normalize_source_dir' ), 10, 4 );
+\t\tadd_filter( 'plugin_action_links_' . ${constPrefix}_PLUGIN_BASENAME, array( __CLASS__, 'add_plugin_action_links' ) );
+\t\tadd_action( 'admin_init', array( __CLASS__, 'handle_manual_check_action' ) );
+\t}
+
+\tpublic static function default_manifest_url(): string {
+\t\treturn self::normalize_drive_url( '${phpSingleQuoteEscape(upd.manifestUrl || '')}' );
+\t}
+
+\tpublic static function is_allowed_drive_url( string $url ): bool {
+\t\t$parts = wp_parse_url( trim( $url ) );
+\t\tif ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+\t\t\treturn false;
+\t\t}
+\t\tif ( 'https' !== strtolower( (string) $parts['scheme'] ) ) {
+\t\t\treturn false;
+\t\t}
+\t\t$host = strtolower( (string) $parts['host'] );
+\t\treturn in_array( $host, array( 'drive.google.com', 'drive.usercontent.google.com', 'docs.google.com' ), true );
+\t}
+
+\tpublic static function normalize_drive_url( string $url ): string {
+\t\t$trimmed = trim( $url );
+\t\tif ( '' === $trimmed || ! self::is_allowed_drive_url( $trimmed ) ) {
+\t\t\treturn '';
+\t\t}
+\t\t$parts = wp_parse_url( $trimmed );
+\t\tif ( ! is_array( $parts ) ) {
+\t\t\treturn '';
+\t\t}
+\t\t$path = isset( $parts['path'] ) ? (string) $parts['path'] : '';
+\t\tif ( '' !== $path && preg_match( '#/folders(?:/|$)#i', $path ) ) {
+\t\t\treturn '';
+\t\t}
+\t\t$file_id = '';
+\t\tif ( '' !== $path && preg_match( '#/(?:file/)?d/([A-Za-z0-9_-]{10,128})(?:/|$)#', $path, $matches ) ) {
+\t\t\t$file_id = (string) $matches[1];
+\t\t} elseif ( ! empty( $parts['query'] ) ) {
+\t\t\t$query = array();
+\t\t\tparse_str( (string) $parts['query'], $query );
+\t\t\tif ( ! empty( $query['id'] ) && is_string( $query['id'] ) && preg_match( '/^[A-Za-z0-9_-]{10,128}$/', $query['id'] ) ) {
+\t\t\t\t$file_id = $query['id'];
+\t\t\t}
+\t\t}
+\t\tif ( '' === $file_id ) {
+\t\t\treturn '';
+\t\t}
+\t\treturn 'https://drive.google.com/uc?export=download&id=' . rawurlencode( $file_id );
+\t}
+
+\tpublic static function get_settings(): array {
+\t\t$bundled  = self::default_manifest_url();
+\t\t$defaults = array(
+\t\t\t'enabled'       => ${upd.enabled ? 'true' : 'false'},
+\t\t\t'manifest_url'  => $bundled,
+\t\t\t'verify_sha256' => ${upd.verifySha256 ? 'true' : 'false'},
+\t\t);
+\t\t$saved = FF_Cache::get_option_cached( self::OPTION_KEY, array() );
+\t\t$opts  = wp_parse_args( is_array( $saved ) ? $saved : array(), $defaults );
+\t\t$opts['manifest_url'] = self::normalize_drive_url( (string) $opts['manifest_url'] );
+\t\tif ( '' === $opts['manifest_url'] && '' !== $bundled ) {
+\t\t\t$opts['manifest_url'] = $bundled;
+\t\t}
+\t\tif ( defined( '${constPrefix}_UPDATE_MANIFEST_URL' ) && is_string( constant( '${constPrefix}_UPDATE_MANIFEST_URL' ) ) ) {
+\t\t\t$const_raw            = trim( (string) constant( '${constPrefix}_UPDATE_MANIFEST_URL' ) );
+\t\t\t$const_norm           = self::normalize_drive_url( $const_raw );
+\t\t\t$opts['manifest_url'] = '' !== $const_norm ? $const_norm : $const_raw;
+\t\t}
+\t\treturn $opts;
+\t}
+
+\tpublic static function sanitize_settings( array $input ): array {
+\t\t$current   = self::get_settings();
+\t\t$url_raw   = isset( $input['manifest_url'] ) ? trim( (string) $input['manifest_url'] ) : (string) $current['manifest_url'];
+\t\t$clean_url = '' === $url_raw ? '' : self::normalize_drive_url( $url_raw );
+\t\treturn array(
+\t\t\t'enabled'       => ! empty( $input['enabled'] ),
+\t\t\t'manifest_url'  => $clean_url,
+\t\t\t'verify_sha256' => ! empty( $input['verify_sha256'] ),
+\t\t);
+\t}
+
+\tpublic static function fetch_remote_manifest( bool $force = false ): ?array {
+\t\t$opts = self::get_settings();
+\t\tif ( empty( $opts['enabled'] ) || empty( $opts['manifest_url'] ) ) {
+\t\t\treturn null;
+\t\t}
+\t\t$manifest_url = (string) $opts['manifest_url'];
+\t\t$normalized   = self::normalize_drive_url( $manifest_url );
+\t\tif ( '' !== $normalized ) {
+\t\t\t$manifest_url = $normalized;
+\t\t}
+\t\tif ( ! self::is_allowed_drive_url( $manifest_url ) ) {
+\t\t\treturn array(
+\t\t\t\t'error'      => __( 'Update manifest URL is not on an allowed Google Drive HTTPS host.', '${slug}' ),
+\t\t\t\t'checked_at' => gmdate( 'c' ),
+\t\t\t);
+\t\t}
+
+\t\tif ( ! $force ) {
+\t\t\t$cached = get_site_transient( self::TRANSIENT_KEY );
+\t\t\tif ( is_array( $cached ) ) {
+\t\t\t\treturn $cached;
+\t\t\t}
+\t\t}
+
+\t\t$response = wp_safe_remote_get(
+\t\t\t$manifest_url,
+\t\t\tarray(
+\t\t\t\t'timeout'     => 15,
+\t\t\t\t'redirection' => 5,
+\t\t\t\t'headers'     => array(
+\t\t\t\t\t'Accept' => 'application/json',
+\t\t\t\t),
+\t\t\t)
+\t\t);
+
+\t\tif ( is_wp_error( $response ) ) {
+\t\t\t$err = array(
+\t\t\t\t'error'      => $response->get_error_message(),
+\t\t\t\t'checked_at' => gmdate( 'c' ),
+\t\t\t);
+\t\t\tset_site_transient( self::TRANSIENT_KEY, $err, 900 );
+\t\t\treturn $err;
+\t\t}
+
+\t\t$code = (int) wp_remote_retrieve_response_code( $response );
+\t\t$body = (string) wp_remote_retrieve_body( $response );
+\t\t$data = json_decode( $body, true );
+
+\t\tif ( 200 !== $code || ! is_array( $data ) || empty( $data['version'] ) || empty( $data['download_url'] ) ) {
+\t\t\t$err = array(
+\t\t\t\t'error'      => sprintf( __( 'Invalid update manifest response (HTTP %d). Ensure the manifest file is shared via read-only link.', '${slug}' ), $code ),
+\t\t\t\t'checked_at' => gmdate( 'c' ),
+\t\t\t);
+\t\t\tset_site_transient( self::TRANSIENT_KEY, $err, 900 );
+\t\t\treturn $err;
+\t\t}
+
+\t\t$download_url = esc_url_raw( (string) $data['download_url'] );
+\t\tif ( ! self::is_allowed_drive_url( $download_url ) ) {
+\t\t\t$err = array(
+\t\t\t\t'error'      => __( 'Manifest download_url must be a valid Google Drive HTTPS URL.', '${slug}' ),
+\t\t\t\t'checked_at' => gmdate( 'c' ),
+\t\t\t);
+\t\t\tset_site_transient( self::TRANSIENT_KEY, $err, 900 );
+\t\t\treturn $err;
+\t\t}
+
+\t\t$sha256_raw = strtolower( trim( (string) ( $data['sha256'] ?? '' ) ) );
+\t\t$sha256     = preg_match( '/^[a-f0-9]{64}$/', $sha256_raw ) ? $sha256_raw : '';
+
+\t\t$raw_changelog = '';
+\t\tif ( ! empty( $data['changelog'] ) && is_string( $data['changelog'] ) ) {
+\t\t\t$raw_changelog = $data['changelog'];
+\t\t} elseif ( ! empty( $data['sections']['changelog'] ) && is_string( $data['sections']['changelog'] ) ) {
+\t\t\t$raw_changelog = wp_strip_all_tags( $data['sections']['changelog'] );
+\t\t}
+
+\t\t$manifest = array(
+\t\t\t'name'         => sanitize_text_field( (string) ( $data['name'] ?? '${phpSingleQuoteEscape(config.pluginName)}' ) ),
+\t\t\t'slug'         => '${slug}',
+\t\t\t'version'      => sanitize_text_field( (string) $data['version'] ),
+\t\t\t'download_url' => $download_url,
+\t\t\t'sha256'       => $sha256,
+\t\t\t'requires'     => sanitize_text_field( (string) ( $data['requires'] ?? '6.4' ) ),
+\t\t\t'tested'       => sanitize_text_field( (string) ( $data['tested'] ?? '${config.testedUpTo}' ) ),
+\t\t\t'requires_php' => sanitize_text_field( (string) ( $data['requires_php'] ?? '${config.requiresPhp}' ) ),
+\t\t\t'last_updated' => sanitize_text_field( (string) ( $data['last_updated'] ?? gmdate( 'c' ) ) ),
+\t\t\t'homepage'     => esc_url_raw( (string) ( $data['homepage'] ?? 'https://formaforge.dev' ) ),
+\t\t\t'changelog'    => sanitize_textarea_field( $raw_changelog ),
+\t\t\t'checked_at'   => gmdate( 'c' ),
+\t\t);
+
+\t\tset_site_transient( self::TRANSIENT_KEY, $manifest, self::CACHE_TTL );
+\t\treturn $manifest;
+\t}
+
+\tpublic static function inject_update( $transient ) {
+\t\tif ( ! is_object( $transient ) || empty( $transient->checked ) ) {
+\t\t\treturn $transient;
+\t\t}
+
+\t\t$manifest = self::fetch_remote_manifest( false );
+\t\tif ( ! is_array( $manifest ) || ! empty( $manifest['error'] ) || empty( $manifest['version'] ) ) {
+\t\t\treturn $transient;
+\t\t}
+
+\t\t$item = (object) array(
+\t\t\t'id'           => 'https://drive.google.com/${slug}-updates',
+\t\t\t'slug'         => '${slug}',
+\t\t\t'plugin'       => ${constPrefix}_PLUGIN_BASENAME,
+\t\t\t'new_version'  => $manifest['version'],
+\t\t\t'url'          => $manifest['homepage'],
+\t\t\t'package'      => $manifest['download_url'],
+\t\t\t'tested'       => $manifest['tested'],
+\t\t\t'requires'     => $manifest['requires'],
+\t\t\t'requires_php' => $manifest['requires_php'],
+\t\t);
+
+\t\tif ( version_compare( $manifest['version'], ${constPrefix}_VERSION, '>' ) ) {
+\t\t\t$transient->response[ ${constPrefix}_PLUGIN_BASENAME ] = $item;
+\t\t\tunset( $transient->no_update[ ${constPrefix}_PLUGIN_BASENAME ] );
+\t\t} else {
+\t\t\t// Populate no_update so WordPress natively enables the "Enable auto-updates" toggle on Plugins page.
+\t\t\t$transient->no_update[ ${constPrefix}_PLUGIN_BASENAME ] = $item;
+\t\t\tunset( $transient->response[ ${constPrefix}_PLUGIN_BASENAME ] );
+\t\t}
+
+\t\treturn $transient;
+\t}
+
+\tpublic static function plugin_info( $result, $action, $args ) {
+\t\tif ( 'plugin_information' !== $action || ! is_object( $args ) || empty( $args->slug ) || '${slug}' !== $args->slug ) {
+\t\t\treturn $result;
+\t\t}
+
+\t\t$manifest = self::fetch_remote_manifest( false );
+\t\tif ( ! is_array( $manifest ) || ! empty( $manifest['error'] ) ) {
+\t\t\treturn $result;
+\t\t}
+
+\t\t$changelog_html = ! empty( $manifest['changelog'] )
+\t\t\t? nl2br( esc_html( $manifest['changelog'] ) )
+\t\t\t: esc_html__( 'Release published from FormaForge Studio via Google Drive.', '${slug}' );
+
+\t\treturn (object) array(
+\t\t\t'name'          => $manifest['name'],
+\t\t\t'slug'          => '${slug}',
+\t\t\t'version'       => $manifest['version'],
+\t\t\t'author'        => '${phpSingleQuoteEscape(config.authorName)}',
+\t\t\t'homepage'      => $manifest['homepage'],
+\t\t\t'requires'      => $manifest['requires'],
+\t\t\t'tested'        => $manifest['tested'],
+\t\t\t'requires_php'  => $manifest['requires_php'],
+\t\t\t'last_updated'  => $manifest['last_updated'],
+\t\t\t'download_link' => $manifest['download_url'],
+\t\t\t'sections'      => array(
+\t\t\t\t'description' => esc_html__( '${phpSingleQuoteEscape(config.pluginName)} package delivered via Google Drive release manifest with SHA-256 verification.', '${slug}' ),
+\t\t\t\t'changelog'   => '<h4>' . esc_html( $manifest['version'] ) . '</h4><p>' . $changelog_html . '</p>',
+\t\t\t),
+\t\t);
+\t}
+
+\tpublic static function verify_downloaded_package( $reply, $package, $upgrader ) {
+\t\tif ( false !== $reply || ! is_string( $package ) || '' === $package ) {
+\t\t\treturn $reply;
+\t\t}
+
+\t\t$manifest = self::fetch_remote_manifest( false );
+\t\tif ( ! is_array( $manifest ) || empty( $manifest['download_url'] ) || $package !== $manifest['download_url'] ) {
+\t\t\treturn $reply;
+\t\t}
+
+\t\tif ( ! self::is_allowed_drive_url( $package ) ) {
+\t\t\treturn new WP_Error( 'ff_invalid_package_host', __( 'Blocked plugin update download from non-Google Drive host.', '${slug}' ) );
+\t\t}
+
+\t\t$tmp_file = download_url( $package, 300 );
+\t\tif ( is_wp_error( $tmp_file ) ) {
+\t\t\treturn $tmp_file;
+\t\t}
+
+\t\t$opts = self::get_settings();
+\t\tif ( ! empty( $opts['verify_sha256'] ) ) {
+\t\t\t$expected = (string) ( $manifest['sha256'] ?? '' );
+\t\t\tif ( '' === $expected ) {
+\t\t\t\twp_delete_file( $tmp_file );
+\t\t\t\treturn new WP_Error( 'ff_missing_sha256', __( 'SHA-256 verification is enabled, but the release manifest does not include a valid SHA-256 checksum.', '${slug}' ) );
+\t\t\t}
+\t\t\t$actual = hash_file( 'sha256', $tmp_file );
+\t\t\tif ( ! is_string( $actual ) || ! hash_equals( strtolower( $expected ), strtolower( $actual ) ) ) {
+\t\t\t\twp_delete_file( $tmp_file );
+\t\t\t\treturn new WP_Error( 'ff_sha256_mismatch', __( 'Plugin update aborted: downloaded ZIP failed SHA-256 integrity verification.', '${slug}' ) );
+\t\t\t}
+\t\t}
+
+\t\treturn $tmp_file;
+\t}
+
+\tpublic static function normalize_source_dir( $source, $remote_source, $upgrader, $hook_extra ) {
+\t\tif ( is_wp_error( $source ) || empty( $hook_extra['plugin'] ) || ${constPrefix}_PLUGIN_BASENAME !== $hook_extra['plugin'] ) {
+\t\t\treturn $source;
+\t\t}
+
+\t\tglobal $wp_filesystem;
+\t\tif ( ! $wp_filesystem ) {
+\t\t\treturn $source;
+\t\t}
+
+\t\t$desired = trailingslashit( $remote_source ) . '${slug}/';
+\t\tif ( trailingslashit( $source ) === $desired ) {
+\t\t\treturn $source;
+\t\t}
+
+\t\tif ( $wp_filesystem->move( $source, $desired, true ) ) {
+\t\t\treturn $desired;
+\t\t}
+
+\t\treturn new WP_Error( 'ff_rename_failed', __( 'Could not normalize plugin directory name during upgrade.', '${slug}' ) );
+\t}
+
+\tpublic static function add_plugin_action_links( array $links ): array {
+\t\tif ( current_user_can( 'update_plugins' ) ) {
+\t\t\t$url   = wp_nonce_url( admin_url( 'plugins.php?ff_check_updates=1' ), '${prefix}_check_updates' );
+\t\t\t$links[] = '<a href="' . esc_url( $url ) . '">' . esc_html__( 'Check for updates', '${slug}' ) . '</a>';
+\t\t}
+\t\treturn $links;
+\t}
+
+\tpublic static function handle_manual_check_action(): void {
+\t\tif ( empty( $_GET['ff_check_updates'] ) || ! current_user_can( 'update_plugins' ) ) {
+\t\t\treturn;
+\t\t}
+\t\tcheck_admin_referer( '${prefix}_check_updates' );
+\t\tself::force_check();
+\t\twp_safe_redirect( admin_url( 'plugins.php' ) );
+\t\texit;
+\t}
+
+\tpublic static function force_check(): array {
+\t\tdelete_site_transient( self::TRANSIENT_KEY );
+\t\tdelete_site_transient( 'update_plugins' );
+\t\t$manifest = self::fetch_remote_manifest( true );
+\t\tif ( function_exists( 'wp_update_plugins' ) ) {
+\t\t\twp_update_plugins();
+\t\t}
+\t\treturn self::format_status( $manifest );
+\t}
+
+\tpublic static function get_status(): array {
+\t\t$cached = get_site_transient( self::TRANSIENT_KEY );
+\t\treturn self::format_status( is_array( $cached ) ? $cached : null );
+\t}
+
+\tprivate static function format_status( ?array $manifest ): array {
+\t\t$opts           = self::get_settings();
+\t\t$bundled        = self::default_manifest_url();
+\t\t$remote_version = ( is_array( $manifest ) && ! empty( $manifest['version'] ) ) ? (string) $manifest['version'] : '';
+\t\t$has_update     = '' !== $remote_version && version_compare( $remote_version, ${constPrefix}_VERSION, '>' );
+
+\t\treturn array(
+\t\t\t'enabled'              => ! empty( $opts['enabled'] ),
+\t\t\t'manifest_url'         => (string) $opts['manifest_url'],
+\t\t\t'bundled_manifest_url' => $bundled,
+\t\t\t'auto_filled_default'  => ( '' !== $bundled && (string) $opts['manifest_url'] === $bundled ),
+\t\t\t'verify_sha256'        => ! empty( $opts['verify_sha256'] ),
+\t\t\t'using_constant'       => defined( '${constPrefix}_UPDATE_MANIFEST_URL' ),
+\t\t\t'current_version'      => ${constPrefix}_VERSION,
+\t\t\t'remote_version'       => $remote_version,
+\t\t\t'update_available'     => $has_update,
+\t\t\t'checked_at'           => ( is_array( $manifest ) && ! empty( $manifest['checked_at'] ) ) ? (string) $manifest['checked_at'] : '',
+\t\t\t'last_updated'         => ( is_array( $manifest ) && ! empty( $manifest['last_updated'] ) ) ? (string) $manifest['last_updated'] : '',
+\t\t\t'sha256'               => ( is_array( $manifest ) && ! empty( $manifest['sha256'] ) ) ? (string) $manifest['sha256'] : '',
+\t\t\t'changelog'            => ( is_array( $manifest ) && ! empty( $manifest['changelog'] ) ) ? (string) $manifest['changelog'] : '',
+\t\t\t'error'                => ( is_array( $manifest ) && ! empty( $manifest['error'] ) ) ? (string) $manifest['error'] : '',
+\t\t);
+\t}
+}
+`,
+  });
+
   // 9. Zero-Build Interactive WP-Admin SPA Assets (JS + CSS)
   files.push({
     path: `${slug}/assets/js/formaforge-admin.js`,
     language: 'js',
-    description: 'Zero-build interactive WordPress Admin SPA exposing Forms Library, 21-field Visual Form Builder, Logic/Calc/Workflow Editors, Entries Ledger, Importers, reCAPTCHA & Mailgun/SMTP settings.',
+    description: 'Zero-build interactive WordPress Admin SPA exposing Forms Library, 26-field Visual Form Builder (including Repeater rows), 6 Preset Form Themes & Floating Labels, Logic/Calc/Workflow Editors, Entries Ledger, Importers, reCAPTCHA & Mailgun/SMTP settings.',
     content: generateWpAdminAppJs(
       slug,
       prefix,
@@ -2069,11 +3370,11 @@ class FF_Admin {
             formId: { type: 'number', default: 0 },
             showTitle: { type: 'boolean', default: true },
             showDescription: { type: 'boolean', default: true },
-            themeStyle: { type: 'string', default: 'default' },
-            accentColor: { type: 'string', default: '#2563eb' },
+            themeStyle: { type: 'string', default: 'inherit' },
+            accentColor: { type: 'string', default: '' },
             surfaceColor: { type: 'string', default: '' },
-            borderRadius: { type: 'number', default: 8 },
-            containerPadding: { type: 'number', default: 24 },
+            borderRadius: { type: 'number', default: -1 },
+            containerPadding: { type: 'number', default: -1 },
             ajaxSubmit: { type: 'boolean', default: true },
           },
           supports: {
@@ -2125,19 +3426,19 @@ class FF_Admin {
     });
   }
 
-  // 11. Frontend JS & CSS (Multi-page pagination, conditional logic, safe math calculations, AJAX & reCAPTCHA)
+  // 11. Minified Frontend JS & CSS (Multi-page pagination, rAF-batched conditional logic, safe math calculations, AJAX & Anti-Spam/reCAPTCHA)
   files.push({
     path: `${slug}/assets/js/formaforge-frontend.js`,
     language: 'js',
-    description: 'Zero-dependency frontend runtime powering multi-page steps, conditional logic, live safe math calculations, AJAX submissions, and Google reCAPTCHA v2/v3.',
-    content: generateWpFrontendJs(prefix),
+    description: 'Minified zero-dependency frontend runtime (loaded conditionally with WordPress defer strategy) featuring cached DOM lookups, rAF-batched conditional logic, safe math calculations, repeaters, and AJAX submissions.',
+    content: minifyJs(generateWpFrontendJs(prefix)),
   });
 
   files.push({
     path: `${slug}/assets/css/formaforge-frontend.css`,
     language: 'css',
-    description: 'WCAG 2.2 AA compliant responsive CSS grid styling with block theme CSS variables for all 26 rendered WordPress form field types (including Repeater rows) and multi-page progress bars.',
-    content: generateWpFrontendCss(),
+    description: 'Minified WCAG 2.2 AA responsive CSS grid & 6 preset themes loaded conditionally only on pages rendering a form.',
+    content: minifyCss(generateWpFrontendCss()),
   });
 
   // 12. Bundled Workspace Forms JSON
@@ -2151,8 +3452,14 @@ class FF_Admin {
           generator: 'formaforge',
           formaforgeVersion: config.pluginVersion,
           exportedAt: new Date().toISOString(),
+          globalAntiSpam: config.antiSpam,
           globalRecaptcha: config.recaptcha,
           globalMailer: config.mailer,
+          globalUpdater: {
+            enabled: upd.enabled,
+            verifySha256: upd.verifySha256,
+            hasManifestUrl: Boolean(upd.manifestUrl),
+          },
           forms,
         },
         null,
@@ -2165,33 +3472,74 @@ class FF_Admin {
   files.push({
     path: `${slug}/readme.txt`,
     language: 'txt',
-    description: 'Standard WordPress.org plugin readme with installation steps, native wp-admin editors overview, Gutenberg block, Repeater field, reCAPTCHA & Mailgun/SMTP setup, compatibility, and changelog.',
+    description: 'Standard WordPress.org plugin readme with installation steps, Google Drive auto-updater setup, performance/caching architecture, native wp-admin editors overview, Gutenberg block, Repeater field, Anti-Spam Suite & Mailgun/SMTP setup, compatibility, and changelog.',
     content: `=== ${config.pluginName} ===
 Contributors: ${config.authorName.toLowerCase().replace(/\s+/g, '')}
-Tags: forms, form builder, gutenberg block, repeater field, google recaptcha, mailgun, smtp, gravity forms importer, wpforms importer, forminator importer
+Tags: forms, form builder, auto-updates, google drive, performance, gutenberg block, repeater field, anti-spam, turnstile, hcaptcha, akismet, google recaptcha, mailgun, smtp, gravity forms importer, wpforms importer, forminator importer
 Requires at least: 6.4
 Tested up to: ${config.testedUpTo}
 Requires PHP: ${config.requiresPhp}
 Stable tag: ${config.pluginVersion}
 License: GPLv2 or later
 
-Complete standalone WordPress form builder with a live Block API v3 Gutenberg block, all visual wp-admin editors, 26 field types (including dynamic Repeater rows), multi-page forms, conditional logic, live calculations, entries ledger, Google reCAPTCHA v2/v3, global Mailgun & SMTP delivery, webhooks, and native Gravity Forms, WPForms & Forminator importers.
+Complete standalone WordPress form builder with native Google Drive auto-updates, a live Block API v3 Gutenberg block, all visual wp-admin editors, 26 field types (including dynamic Repeater rows), multi-page forms, conditional logic, live calculations, entries ledger, privacy-first Anti-Spam Suite (Turnstile, hCaptcha, Math Challenge, Time-Trap, Rate Limiting, Disposable Email & Keyword Filters, Akismet, optional reCAPTCHA v2/v3), global Mailgun & SMTP delivery, webhooks, and native Gravity Forms, WPForms & Forminator importers.
 
 == Installation ==
 
-1. Upload \`${slug}-${config.pluginVersion}.zip\` via WordPress Admin -> Plugins -> Add New -> Upload Plugin.
-2. Activate the plugin. All bundled forms and custom database tables (forms, entries, mail logs) are automatically provisioned.
-3. Manage everything directly inside **WordPress Admin -> ${config.pluginName}**: All Forms, Form Builder, Entries, Import / Export, reCAPTCHA, and Mail & SMTP.
-4. Configure Google reCAPTCHA keys in **${config.pluginName} -> reCAPTCHA** or via \`${constPrefix}_RECAPTCHA_SITE_KEY\` / \`${constPrefix}_RECAPTCHA_SECRET_KEY\` in \`wp-config.php\`.
+1. Upload \`${slug}-${config.pluginVersion}.zip\` (or stable \`${slug}.zip\`) via WordPress Admin -> Plugins -> Add New -> Upload Plugin.
+2. Activate the plugin. All bundled forms and indexed custom database tables (forms, entries, mail logs) are automatically provisioned.
+3. Manage everything directly inside **WordPress Admin -> ${config.pluginName}**: All Forms, Form Builder, Entries, Import / Export, Anti-Spam, Mail & SMTP, and Updates.
+4. Configure Cloudflare Turnstile, hCaptcha, Built-in Math Challenge, Time-Trap, Rate Limiting, Disposable Email Guard, Keyword/Link Filter, Akismet, or optional Google reCAPTCHA in **${config.pluginName} -> Anti-Spam** (or via \`${constPrefix}_TURNSTILE_SITE_KEY\` / \`${constPrefix}_HCAPTCHA_SITE_KEY\` / \`${constPrefix}_RECAPTCHA_SITE_KEY\` constants in \`wp-config.php\`).
 5. Configure Mailgun (US/EU REST API v3) or Custom SMTP (TLS/SSL) in **${config.pluginName} -> Mail & SMTP** or via \`${constPrefix}_MAILGUN_API_KEY\` / \`${constPrefix}_SMTP_PASSWORD\` in \`wp-config.php\`.
-6. Embed any form using the **${config.pluginName} Form** Gutenberg Block (with live ServerSideRender preview and styling controls) or via \`[${prefix} id="1"]\`.
+6. Manage Google Drive release updates in **${config.pluginName} -> Updates** (or lock via \`${constPrefix}_UPDATE_MANIFEST_URL\` in \`wp-config.php\`), and toggle WordPress's native **Enable auto-updates** directly on **WordPress Admin -> Plugins**.
+7. Embed any form using the **${config.pluginName} Form** Gutenberg Block (with live ServerSideRender preview and styling controls) or via \`[${prefix} id="1"]\`.
 
 == Changelog ==
 
 = ${config.pluginVersion} =
-* Upgraded the WordPress 6.8 Block API v3 Gutenberg block (\`${slug}/form\`) with live \`ServerSideRender\` form preview, official \`editor.asset.php\` script dependency manifest, dedicated \`editor.css\` preview shield, \`BlockControls\` quick-switch and "Edit Form in wp-admin" toolbar links, and full Appearance & Layout controls (Default / Card / Minimal presets, Accent & Surface color palettes, Corner Radius, Container Padding, plus core alignment, anchor, color, and spacing supports via \`get_block_wrapper_attributes()\`).
-* Added REST editor-context handling in \`FF_Renderer\` so Google reCAPTCHA displays a clean preview notice inside the Gutenberg Block Editor while running live verification on the public frontend.
+* Fixed a WordPress Block Editor \`ServerSideRender\` compatibility error (\`Invalid attribute: bcConditionId is not a valid property of Object\`) when third-party block extension plugins (such as BlockCraft or conditional visibility plugins) inject client-only attributes onto all blocks. Added a scoped \`rest_pre_dispatch\` allowlist guard for \`/wp/v2/block-renderer/${slug}/form\` that strips unregistered attributes before REST schema validation while preserving third-party block attributes on the editor and frontend, and enabled \`skipBlockSupportAttributes\` on the editor preview.
+
+= 1.13.2 =
+* Standardized Google Drive Update Manifest URL normalization across \`FF_Updater::normalize_drive_url()\`, wp-admin Updates JS, and FormaForge Studio on the canonical \`https://drive.google.com/uc?export=download&id=<ID>\` format with strict 10–128 character Drive file ID validation (while preserving \`&confirm=t\` on package ZIP downloads).
+* Paired the plugin's embedded \`FF_Updater\` configuration with Studio's upgraded Auto-Managed Embedded WordPress Plugin Updater workflow: automatic updater activation when picking a Drive folder containing a manifest or confirming **Initialize Manifest Link Now**, plus a collapsible **Manual Override** disclosure.
+
+= 1.13.1 =
+* Added automatic Google Drive share-link normalization (\`FF_Updater::normalize_drive_url\`) across **${config.pluginName} -> Updates**, the \`/wp-json/${slug}/v1/settings/updater\` REST endpoint, and \`${constPrefix}_UPDATE_MANIFEST_URL\` constants so pasted \`drive.google.com/file/d/.../view\` or \`open?id=...\` links convert automatically to direct-download HTTPS manifest feeds while rejecting folder or non-Drive URLs.
+* Upgraded \`FF_Updater::get_settings()\` to automatically backfill empty saved \`manifest_url\` options with the newly bundled release manifest URL when upgrading via ZIP upload, while preserving explicit admin overrides and \`wp-config.php\` constants.
+* Added a one-click **Restore Bundled URL** control inside **${config.pluginName} -> Updates** to match FormaForge Studio's Auto-Managed vs. Manual Override manifest workflow.
+
+= 1.13.0 =
+* Added \`FF_Updater\` (\`includes/class-ff-updater.php\`) and the WordPress 6.8 \`Update URI\` header so installed WordPress sites check your Google Drive release manifest, show native update notices and "View details" changelogs on **Plugins -> Installed Plugins**, and support WordPress's built-in **Enable auto-updates** toggle via \`no_update\` registration.
+* Added mandatory HTTPS Google Drive host allowlist checks, \`upgrader_pre_download\` SHA-256 checksum verification (\`hash_file\` + \`hash_equals\`), and \`upgrader_source_selection\` plugin folder normalization so upgrades apply cleanly in place without deactivating the plugin.
+* Added the **${config.pluginName} -> Updates** wp-admin screen, authenticated \`/wp-json/${slug}/v1/settings/updater\` and \`/wp-json/${slug}/v1/updater/check\` REST endpoints, a Plugins page "Check for updates" action link, and \`${constPrefix}_UPDATE_MANIFEST_URL\` \`wp-config.php\` constant support.
+* Initialized \`FF_Updater\` exclusively in \`is_admin()\`, \`wp_doing_cron()\`, and \`REST_REQUEST\` contexts so public frontend pages remain zero-overhead.
+
+= 1.12.0 =
+* Added \`FF_Cache\` WordPress Object Cache layer (\`wp_cache_get\` / \`wp_cache_set\` / \`wp_cache_delete\`) for decoded form schemas and plugin settings with automatic invalidation on form/settings mutations.
+* Added composite MySQL indexes across \`forms\`, \`entries\`, and \`mail_logs\` tables (\`status_updated\`, \`form_status_created\`, \`starred_created\`, \`entry_sent\`, \`form_status_sent\`) to accelerate high-volume queries.
+* Upgraded conditional frontend script and CAPTCHA loading (\`formaforge-frontend.js\`, Turnstile, hCaptcha, Google reCAPTCHA) to WordPress 6.3+ \`strategy: 'defer'\` footer loading with conditional \`wp_resource_hints\` preconnects.
+* Shipped deterministic minified frontend CSS & JS assets plus \`requestAnimationFrame\`-batched conditional logic, cached DOM field references, and passive delegated listeners.
+
+= 1.11.0 =
+* Disabled Global Google reCAPTCHA Defaults (v2 & v3) by default so forms stay privacy-friendly out of the box without requiring external Google scripts.
+* Added the complete \`FF_AntiSpam\` protection suite across WordPress Admin, frontend rendering, and server-side submission checks: Cloudflare Turnstile, hCaptcha, zero-dependency HMAC-signed Built-in Math Challenge, HMAC-signed Minimum Fill Time-Trap, hashed-IP WordPress transient Rate Limiting, Disposable Email Domain Blocking, Keyword & Link Limit Filtering, and native Akismet integration.
+* Added per-form Anti-Spam override controls inside the wp-admin Form Builder (Form Settings -> Anti-Spam) and authenticated \`/wp-json/${slug}/v1/settings/antispam\` REST endpoints with masked secret keys and \`wp-config.php\` constant support.
+
+= 1.10.1 =
+* Hardened server-side submission security in \`FF_Submissions\` and \`FF_Rest_Api\`: enforced active form status, \`requireLogin\` authorization, REST honeypot validation, and proper SQL \`NULL\` preservation for optional total/reCAPTCHA score columns.
+* Aligned all 6 Preset Form Themes (Classic, Card, Minimal, Dark, Editorial, Bold) and 3-character hex luminance checks in \`FF_Renderer::resolve_theme()\` to match FormaForge Studio 1:1.
+* Added \`starts_with\` conditional logic parity across the wp-admin builder and frontend JS runtime, aligned placed reCAPTCHA field activation, resolved a PHP 8 array key warning in the Gravity Forms repeater importer, and escaped interpolated PHP single-quoted literals.
+* Improved mobile and tablet responsiveness across wp-admin screens and frontend form layouts (touch-friendly controls, full-width mobile filter toolbars, responsive repeater grids, and horizontal table scroll safety).
+
+= 1.10.0 =
+* Added a 6-theme Form Preset library (Classic, Card, Minimal, Dark, Editorial, Bold) with per-form visual overrides (Accent Color, Surface Background, Corner Radius, Input Style, and Button Style) synced across shortcodes, the Gutenberg Block, and the native wp-admin Form Builder.
+* Added animated Floating Inside (filled field with inner-top label and accent bottom bar) and Floating on Border (outlined field with surface-matched top-border cutout notch) field label styles alongside Above Field and Left of Field placements.
+* Upgraded the Gutenberg Form Block to default to "Inherit Form Theme" while allowing per-block overrides across all 6 presets.
 * Tested compatibility with WordPress ${config.testedUpTo} and PHP ${config.requiresPhp}+.
+
+= 1.9.0 =
+* Upgraded the WordPress 6.8 Block API v3 Gutenberg block (\`${slug}/form\`) with live \`ServerSideRender\` form preview, official \`editor.asset.php\` script dependency manifest, dedicated \`editor.css\` preview shield, \`BlockControls\` quick-switch and "Edit Form in wp-admin" toolbar links, and full Appearance & Layout controls via \`get_block_wrapper_attributes()\`.
+* Added REST editor-context handling in \`FF_Renderer\` so Google reCAPTCHA displays a clean preview notice inside the Gutenberg Block Editor while running live verification on the public frontend.
 
 = 1.8.0 =
 * Added full Repeater field support across the wp-admin Visual Form Builder (customizable columns/sub-fields, input types, min/max rows, and Add Row button text), WordPress frontend shortcode renderer and JS runtime (dynamic Add/Remove rows, row-count calculations, conditional logic), recursive PHP submission sanitization and merge tags, structured Entries Ledger table display, and auto-conversion when importing Gravity Forms List/Repeater, WPForms Repeater, and Forminator Field Groups.
@@ -2213,6 +3561,7 @@ export async function buildPluginZipBlob(
   config: PluginBundleConfig,
   forms: WordPressForm[]
 ): Promise<Blob> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const files = generateWordPressPluginFiles(config, forms);
   for (const file of files) {

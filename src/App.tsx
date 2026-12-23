@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 import { Download, Menu } from 'lucide-react';
 import type {
   ActiveWorkspaceView,
@@ -10,6 +17,7 @@ import type {
   WordPressForm,
 } from './types/forms';
 import {
+  flushPendingStorageWrites,
   loadEntriesFromStorage,
   loadFormsFromStorage,
   loadPluginConfigFromStorage,
@@ -19,12 +27,38 @@ import {
 } from './utils/storage';
 import { Sidebar } from './components/Sidebar';
 import { FormsListView } from './components/FormsListView';
-import { FormBuilderView } from './components/FormBuilderView';
-import { FormPreviewView } from './components/FormPreviewView';
-import { ImportExportView } from './components/ImportExportView';
-import { EntriesView } from './components/EntriesView';
-import { PluginPackageView } from './components/PluginPackageView';
-import { HelpModal } from './components/HelpModal';
+
+const loadFormBuilderView = () =>
+  import('./components/FormBuilderView').then((m) => ({ default: m.FormBuilderView }));
+const loadFormPreviewView = () =>
+  import('./components/FormPreviewView').then((m) => ({ default: m.FormPreviewView }));
+const loadImportExportView = () =>
+  import('./components/ImportExportView').then((m) => ({ default: m.ImportExportView }));
+const loadEntriesView = () =>
+  import('./components/EntriesView').then((m) => ({ default: m.EntriesView }));
+const loadPluginPackageView = () =>
+  import('./components/PluginPackageView').then((m) => ({ default: m.PluginPackageView }));
+const loadDriveUpdatesView = () =>
+  import('./components/DriveUpdatesView').then((m) => ({ default: m.DriveUpdatesView }));
+const loadHelpModal = () =>
+  import('./components/HelpModal').then((m) => ({ default: m.HelpModal }));
+
+const FormBuilderView = lazy(loadFormBuilderView);
+const FormPreviewView = lazy(loadFormPreviewView);
+const ImportExportView = lazy(loadImportExportView);
+const EntriesView = lazy(loadEntriesView);
+const PluginPackageView = lazy(loadPluginPackageView);
+const DriveUpdatesView = lazy(loadDriveUpdatesView);
+const HelpModal = lazy(loadHelpModal);
+
+const VIEW_LOADERS: Partial<Record<ActiveWorkspaceView, () => Promise<unknown>>> = {
+  builder: loadFormBuilderView,
+  preview: loadFormPreviewView,
+  import: loadImportExportView,
+  entries: loadEntriesView,
+  plugin: loadPluginPackageView,
+  drive: loadDriveUpdatesView,
+};
 
 const VIEW_TITLES: Record<ActiveWorkspaceView, string> = {
   forms: 'Forms Library',
@@ -33,7 +67,24 @@ const VIEW_TITLES: Record<ActiveWorkspaceView, string> = {
   import: 'Import / Export',
   entries: 'Entries Ledger',
   plugin: 'WP Plugin Bundle',
+  drive: 'Drive & Updates',
 };
+
+function WorkspaceViewSkeleton() {
+  return (
+    <div
+      aria-busy="true"
+      aria-label="Loading workspace view"
+      className="space-y-5 animate-pulse"
+    >
+      <div className="h-14 rounded-lg border border-slate-200 bg-white" />
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <div className="h-72 rounded-lg border border-slate-200 bg-white lg:col-span-2" />
+        <div className="h-72 rounded-lg border border-slate-200 bg-white" />
+      </div>
+    </div>
+  );
+}
 
 export default function App() {
   const [forms, setForms] = useState<WordPressForm[]>(() => loadFormsFromStorage());
@@ -44,11 +95,29 @@ export default function App() {
 
   const [activeView, setActiveView] = useState<ActiveWorkspaceView>('forms');
   const [activeFormId, setActiveFormId] = useState<string>(
-    () => loadFormsFromStorage()[0]?.id ?? ''
+    () => forms[0]?.id ?? ''
   );
   const [entriesFilterFormId, setEntriesFilterFormId] = useState<string>('all');
   const [helpOpen, setHelpOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  const handleSidebarNavigate = useCallback((view: ActiveWorkspaceView) => {
+    if (view === 'entries') {
+      setEntriesFilterFormId('all');
+    }
+    setActiveView(view);
+  }, []);
+
+  const handlePrefetchView = useCallback((view: ActiveWorkspaceView) => {
+    const loader = VIEW_LOADERS[view];
+    if (loader) {
+      void loader();
+    }
+  }, []);
+
+  const handlePrefetchHelp = useCallback(() => {
+    void loadHelpModal();
+  }, []);
 
   useEffect(() => {
     saveFormsToStorage(forms);
@@ -61,6 +130,12 @@ export default function App() {
   useEffect(() => {
     savePluginConfigToStorage(pluginConfig);
   }, [pluginConfig]);
+
+  useEffect(() => {
+    return () => {
+      flushPendingStorageWrites();
+    };
+  }, []);
 
   const activeForm = useMemo(
     () => forms.find((f) => f.id === activeFormId) ?? forms[0],
@@ -77,113 +152,129 @@ export default function App() {
     [entries]
   );
 
-  const handleCreateForm = (title: string, description: string) => {
-    const now = new Date().toISOString();
-    const id = `ff_custom_${Date.now().toString(36)}`;
-    const newForm: WordPressForm = {
-      id,
-      numericId: nextNumericId,
-      title,
-      description: description || 'Custom WordPress form created in FormaForge Studio.',
-      status: 'active',
-      source: 'native',
-      createdAt: now,
-      updatedAt: now,
-      fields: [
-        {
-          id: 'f_name',
-          type: 'name',
-          label: 'Full Name',
-          placeholder: 'Alex Rivera',
-          required: true,
-          width: 'half',
+  const handleCreateForm = useCallback(
+    (title: string, description: string) => {
+      const now = new Date().toISOString();
+      const uid = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const id = `ff_custom_${uid}`;
+      const newForm: WordPressForm = {
+        id,
+        numericId: nextNumericId,
+        title,
+        description: description || 'Custom WordPress form created in FormaForge Studio.',
+        status: 'active',
+        source: 'native',
+        createdAt: now,
+        updatedAt: now,
+        fields: [
+          {
+            id: 'f_name',
+            type: 'name',
+            label: 'Full Name',
+            placeholder: 'Alex Rivera',
+            required: true,
+            width: 'half',
+          },
+          {
+            id: 'f_email',
+            type: 'email',
+            label: 'Email Address',
+            placeholder: 'alex@company.com',
+            required: true,
+            width: 'half',
+          },
+          {
+            id: 'f_message',
+            type: 'textarea',
+            label: 'Message',
+            placeholder: 'How can we help?',
+            required: true,
+            width: 'full',
+          },
+        ],
+        settings: {
+          submitButtonText: 'Submit',
+          honeypotEnabled: true,
+          ajaxEnabled: true,
+          saveAndContinue: false,
+          requireLogin: false,
+          limitEntries: false,
+          maxEntries: 0,
+          progressIndicator: 'steps',
+          labelPlacement: 'top',
+          theme: {
+            preset: 'classic',
+            labelStyle: 'top',
+          },
         },
-        {
-          id: 'f_email',
-          type: 'email',
-          label: 'Email Address',
-          placeholder: 'alex@company.com',
-          required: true,
-          width: 'half',
-        },
-        {
-          id: 'f_message',
-          type: 'textarea',
-          label: 'Message',
-          placeholder: 'How can we help?',
-          required: true,
-          width: 'full',
-        },
-      ],
-      settings: {
-        submitButtonText: 'Submit',
-        honeypotEnabled: true,
-        ajaxEnabled: true,
-        saveAndContinue: false,
-        requireLogin: false,
-        limitEntries: false,
-        maxEntries: 0,
-        progressIndicator: 'steps',
-        labelPlacement: 'top',
-      },
-      confirmations: [
-        {
-          id: `conf_${Date.now()}`,
-          name: 'Default Confirmation',
-          type: 'message',
-          message: 'Thank you, {field:f_name}. Your message has been received.',
-          isDefault: true,
-        },
-      ],
-      notifications: [
-        {
-          id: `notif_${Date.now()}`,
-          name: 'Admin Notification',
-          active: true,
-          to: '{admin_email}',
-          fromName: 'FormaForge Forms',
-          fromEmail: '{admin_email}',
-          subject: `New Entry: {form_title}`,
-          message: '{all_fields}',
-        },
-      ],
-      webhooks: [],
-    };
-    setForms((prev) => [newForm, ...prev]);
-    setActiveFormId(id);
-    setActiveView('builder');
-  };
+        confirmations: [
+          {
+            id: `conf_${uid}`,
+            name: 'Default Confirmation',
+            type: 'message',
+            message: 'Thank you, {field:f_name}. Your message has been received.',
+            isDefault: true,
+          },
+        ],
+        notifications: [
+          {
+            id: `notif_${uid}`,
+            name: 'Admin Notification',
+            active: true,
+            to: '{admin_email}',
+            fromName: 'FormaForge Forms',
+            fromEmail: '{admin_email}',
+            subject: `New Entry: {form_title}`,
+            message: '{all_fields}',
+          },
+        ],
+        webhooks: [],
+      };
+      setForms((prev) => [newForm, ...prev]);
+      setActiveFormId(id);
+      setActiveView('builder');
+    },
+    [nextNumericId]
+  );
 
-  const handleUpdateForm = (updated: WordPressForm) => {
+  const handleUpdateForm = useCallback((updated: WordPressForm) => {
     setForms((prev) => prev.map((f) => (f.id === updated.id ? updated : f)));
-  };
+  }, []);
 
-  const handleDuplicateForm = (formId: string) => {
-    const target = forms.find((f) => f.id === formId);
-    if (!target) return;
-    const now = new Date().toISOString();
-    const copy: WordPressForm = {
-      ...JSON.parse(JSON.stringify(target)),
-      id: `ff_dup_${Date.now().toString(36)}`,
-      numericId: nextNumericId,
-      title: `${target.title} (Copy)`,
-      createdAt: now,
-      updatedAt: now,
-    };
-    setForms((prev) => [copy, ...prev]);
-  };
+  const handleDuplicateForm = useCallback(
+    (formId: string) => {
+      setForms((prev) => {
+        const target = prev.find((f) => f.id === formId);
+        if (!target) return prev;
+        const now = new Date().toISOString();
+        const copy: WordPressForm = {
+          ...structuredClone(target),
+          id: `ff_dup_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          numericId: nextNumericId,
+          title: `${target.title} (Copy)`,
+          createdAt: now,
+          updatedAt: now,
+        };
+        return [copy, ...prev];
+      });
+    },
+    [nextNumericId]
+  );
 
-  const handleDeleteForm = (formId: string) => {
-    setForms((prev) => {
-      const next = prev.filter((f) => f.id !== formId);
-      if (activeFormId === formId) {
-        setActiveFormId(next[0]?.id ?? '');
-      }
-      return next;
-    });
-  };
+  const handleDeleteForm = useCallback(
+    (formId: string) => {
+      setForms((prev) => {
+        const next = prev.filter((f) => f.id !== formId);
+        if (activeFormId === formId) {
+          setActiveFormId(next[0]?.id ?? '');
+        }
+        return next;
+      });
+    },
+    [activeFormId]
+  );
 
-  const handleToggleStatus = (formId: string) => {
+  const handleToggleStatus = useCallback((formId: string) => {
     setForms((prev) =>
       prev.map((f) =>
         f.id === formId
@@ -191,50 +282,79 @@ export default function App() {
           : f
       )
     );
-  };
+  }, []);
 
-  const handleImportForms = (imported: WordPressForm[]) => {
+  const handleImportForms = useCallback((imported: WordPressForm[]) => {
     if (imported.length === 0) return;
     setForms((prev) => [...imported, ...prev]);
     setActiveFormId(imported[0].id);
-  };
+  }, []);
 
-  const handleLogEntry = (
-    form: WordPressForm,
-    values: FormValuesMap,
-    calculatedTotal?: number,
-    captchaResult?: EntryCaptchaResult,
-    mailLogs?: EntryMailLog[]
-  ) => {
-    const nextNum =
-      entries.reduce((max, e) => Math.max(max, e.entryNumber), 1000) + 1;
-    const newEntry: FormEntry = {
-      id: `ent_${Date.now().toString(36)}`,
-      entryNumber: nextNum,
-      formId: form.id,
-      formTitle: form.title,
-      submittedAt: new Date().toISOString(),
-      status: 'unread',
-      starred: false,
-      sourceUrl: window.location.origin + '/wordpress-preview/',
-      userAgent: navigator.userAgent,
-      calculatedTotal,
-      captchaResult,
-      mailLogs,
-      values: { ...values },
-    };
-    setEntries((prev) => [newEntry, ...prev]);
-  };
+  const handleLogEntry = useCallback(
+    (
+      form: WordPressForm,
+      values: FormValuesMap,
+      calculatedTotal?: number,
+      captchaResult?: EntryCaptchaResult,
+      mailLogs?: EntryMailLog[]
+    ) => {
+      setEntries((prev) => {
+        const nextNum =
+          prev.reduce((max, e) => Math.max(max, e.entryNumber), 1000) + 1;
+        const newEntry: FormEntry = {
+          id: `ent_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          entryNumber: nextNum,
+          formId: form.id,
+          formTitle: form.title,
+          submittedAt: new Date().toISOString(),
+          status: 'unread',
+          starred: false,
+          sourceUrl: window.location.origin + '/wordpress-preview/',
+          userAgent: navigator.userAgent,
+          calculatedTotal,
+          captchaResult,
+          mailLogs,
+          values: { ...values },
+        };
+        return [newEntry, ...prev];
+      });
+    },
+    []
+  );
 
-  const handleUpdateEntry = (entryId: string, patch: Partial<FormEntry>) => {
+  const handleUpdateEntry = useCallback((entryId: string, patch: Partial<FormEntry>) => {
     setEntries((prev) =>
       prev.map((e) => (e.id === entryId ? { ...e, ...patch } : e))
     );
-  };
+  }, []);
 
-  const handleDeleteEntry = (entryId: string) => {
+  const handleDeleteEntry = useCallback((entryId: string) => {
     setEntries((prev) => prev.filter((e) => e.id !== entryId));
-  };
+  }, []);
+
+  const handleEditForm = useCallback((id: string) => {
+    setActiveFormId(id);
+    setActiveView('builder');
+  }, []);
+
+  const handlePreviewForm = useCallback((id: string) => {
+    setActiveFormId(id);
+    setActiveView('preview');
+  }, []);
+
+  const handleViewEntriesForForm = useCallback((id: string) => {
+    setEntriesFilterFormId(id);
+    setActiveView('entries');
+  }, []);
+
+  const handleOpenHelp = useCallback(() => setHelpOpen(true), []);
+  const handleCloseHelp = useCallback(() => setHelpOpen(false), []);
+  const handleCloseMobileNav = useCallback(() => setMobileNavOpen(false), []);
+  const handleGoToImport = useCallback(() => setActiveView('import'), []);
+  const handleGoToPreview = useCallback(() => setActiveView('preview'), []);
+  const handleGoToBuilder = useCallback(() => setActiveView('builder'), []);
+  const handleGoToDrive = useCallback(() => setActiveView('drive'), []);
+  const handleGoToPlugin = useCallback(() => setActiveView('plugin'), []);
 
   const breadcrumbTrail = useMemo(() => {
     const base = VIEW_TITLES[activeView];
@@ -248,19 +368,21 @@ export default function App() {
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
       <Sidebar
         activeView={activeView}
-        onNavigate={setActiveView}
+        onNavigate={handleSidebarNavigate}
+        onPrefetchView={handlePrefetchView}
+        onPrefetchHelp={handlePrefetchHelp}
         formsCount={forms.length}
         unreadEntriesCount={unreadEntriesCount}
         activeFormTitle={activeForm?.title}
-        onOpenHelp={() => setHelpOpen(true)}
+        onOpenHelp={handleOpenHelp}
         mobileOpen={mobileNavOpen}
-        onCloseMobile={() => setMobileNavOpen(false)}
+        onCloseMobile={handleCloseMobileNav}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Clean SaaS Top Header (Breadcrumbs + Single Primary Action) */}
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 sm:px-6">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 sm:gap-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
@@ -277,10 +399,14 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveView('plugin')}
-            className="inline-flex min-h-[40px] items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0 sm:text-sm"
+            onMouseEnter={() => handlePrefetchView('plugin')}
+            onFocus={() => handlePrefetchView('plugin')}
+            aria-label="Export WordPress Plugin"
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-md bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0 sm:px-4 sm:text-sm"
           >
             <Download className="h-4 w-4" aria-hidden="true" />
-            <span>Export WP Plugin</span>
+            <span className="sm:hidden">Export</span>
+            <span className="hidden sm:inline">Export WP Plugin</span>
           </button>
         </header>
 
@@ -290,100 +416,117 @@ export default function App() {
               forms={forms}
               entries={entries}
               globalRecaptcha={pluginConfig.recaptcha}
-              onEditForm={(id) => {
-                setActiveFormId(id);
-                setActiveView('builder');
-              }}
-              onPreviewForm={(id) => {
-                setActiveFormId(id);
-                setActiveView('preview');
-              }}
-              onViewEntries={(id) => {
-                setEntriesFilterFormId(id);
-                setActiveView('entries');
-              }}
+              globalAntiSpam={pluginConfig.antiSpam}
+              onEditForm={handleEditForm}
+              onPreviewForm={handlePreviewForm}
+              onViewEntries={handleViewEntriesForForm}
               onCreateForm={handleCreateForm}
               onDuplicateForm={handleDuplicateForm}
               onDeleteForm={handleDeleteForm}
               onToggleStatus={handleToggleStatus}
-              onGoToImport={() => setActiveView('import')}
+              onGoToImport={handleGoToImport}
             />
           )}
 
-          {activeView === 'builder' && activeForm && (
-            <FormBuilderView
-              form={activeForm}
-              globalRecaptcha={pluginConfig.recaptcha}
-              onUpdateForm={handleUpdateForm}
-              onOpenPreview={() => setActiveView('preview')}
-            />
-          )}
+          {activeView !== 'forms' && (
+            <Suspense fallback={<WorkspaceViewSkeleton />}>
+              {activeView === 'builder' && activeForm && (
+                <FormBuilderView
+                  form={activeForm}
+                  globalRecaptcha={pluginConfig.recaptcha}
+                  globalAntiSpam={pluginConfig.antiSpam}
+                  onUpdateForm={handleUpdateForm}
+                  onOpenPreview={handleGoToPreview}
+                />
+              )}
 
-          {activeView === 'builder' && !activeForm && (
-            <div className="rounded-lg border border-slate-200 bg-white p-12 text-center">
-              <p className="text-sm text-slate-600">No forms available yet.</p>
-              <button
-                type="button"
-                onClick={() => setActiveView('forms')}
-                className="mt-4 min-h-[40px] rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white"
-              >
-                Go to Forms Library
-              </button>
-            </div>
-          )}
+              {activeView === 'builder' && !activeForm && (
+                <div className="rounded-lg border border-slate-200 bg-white p-12 text-center">
+                  <p className="text-sm text-slate-600">No forms available yet.</p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('forms')}
+                    className="mt-4 min-h-[40px] rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white"
+                  >
+                    Go to Forms Library
+                  </button>
+                </div>
+              )}
 
-          {activeView === 'preview' && activeForm && (
-            <FormPreviewView
-              form={activeForm}
-              globalRecaptcha={pluginConfig.recaptcha}
-              globalMailer={pluginConfig.mailer}
-              onLogEntry={handleLogEntry}
-              onViewEntries={() => {
-                setEntriesFilterFormId(activeForm.id);
-                setActiveView('entries');
-              }}
-              onBackToBuilder={() => setActiveView('builder')}
-            />
-          )}
+              {activeView === 'preview' && activeForm && (
+                <FormPreviewView
+                  form={activeForm}
+                  globalRecaptcha={pluginConfig.recaptcha}
+                  globalAntiSpam={pluginConfig.antiSpam}
+                  globalMailer={pluginConfig.mailer}
+                  onUpdateForm={handleUpdateForm}
+                  onLogEntry={handleLogEntry}
+                  onViewEntries={() => handleViewEntriesForForm(activeForm.id)}
+                  onBackToBuilder={handleGoToBuilder}
+                />
+              )}
 
-          {activeView === 'import' && (
-            <ImportExportView
-              forms={forms}
-              nextNumericId={nextNumericId}
-              onImportForms={handleImportForms}
-              onEditForm={(id) => {
-                setActiveFormId(id);
-                setActiveView('builder');
-              }}
-            />
-          )}
+              {activeView === 'preview' && !activeForm && (
+                <div className="rounded-lg border border-slate-200 bg-white p-12 text-center">
+                  <p className="text-sm text-slate-600">No forms available to simulate yet.</p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('forms')}
+                    className="mt-4 min-h-[40px] rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+                  >
+                    Go to Forms Library
+                  </button>
+                </div>
+              )}
 
-          {activeView === 'entries' && (
-            <EntriesView
-              forms={forms}
-              entries={entries}
-              initialFormId={entriesFilterFormId}
-              onUpdateEntry={handleUpdateEntry}
-              onDeleteEntry={handleDeleteEntry}
-              onOpenPreview={(id) => {
-                setActiveFormId(id);
-                setActiveView('preview');
-              }}
-            />
-          )}
+              {activeView === 'import' && (
+                <ImportExportView
+                  forms={forms}
+                  nextNumericId={nextNumericId}
+                  onImportForms={handleImportForms}
+                  onEditForm={handleEditForm}
+                />
+              )}
 
-          {activeView === 'plugin' && (
-            <PluginPackageView
-              config={pluginConfig}
-              forms={forms}
-              entries={entries}
-              onUpdateConfig={setPluginConfig}
-            />
+              {activeView === 'entries' && (
+                <EntriesView
+                  forms={forms}
+                  entries={entries}
+                  initialFormId={entriesFilterFormId}
+                  onUpdateEntry={handleUpdateEntry}
+                  onDeleteEntry={handleDeleteEntry}
+                  onOpenPreview={handlePreviewForm}
+                />
+              )}
+
+              {activeView === 'plugin' && (
+                <PluginPackageView
+                  config={pluginConfig}
+                  forms={forms}
+                  entries={entries}
+                  onUpdateConfig={setPluginConfig}
+                  onOpenDriveReleases={handleGoToDrive}
+                />
+              )}
+
+              {activeView === 'drive' && (
+                <DriveUpdatesView
+                  config={pluginConfig}
+                  forms={forms}
+                  onUpdateConfig={setPluginConfig}
+                  onOpenPluginBundle={handleGoToPlugin}
+                />
+              )}
+            </Suspense>
           )}
         </main>
       </div>
 
-      <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
+      {helpOpen && (
+        <Suspense fallback={null}>
+          <HelpModal open={helpOpen} onClose={handleCloseHelp} />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -1,21 +1,32 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   CopyPlus,
   Eye,
   GitBranch,
+  Palette,
   Plus,
+  RotateCcw,
   Settings,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import type {
+  AntiSpamChallengeProvider,
   ConditionOperator,
   FieldType,
   FieldWidth,
+  FormAntiSpamSettings,
+  FormButtonStyle,
   FormField,
+  FormInputStyle,
+  FormLabelStyle,
   FormRecaptchaSettings,
+  FormThemeConfig,
+  FormThemePreset,
+  GlobalAntiSpamConfig,
   GlobalRecaptchaConfig,
   RecaptchaSize,
   RecaptchaTheme,
@@ -24,11 +35,23 @@ import type {
   RepeaterSubFieldType,
   WordPressForm,
 } from '../types/forms';
-import { resolveEffectiveRecaptcha } from '../utils/logicEngine';
+import {
+  formatAntiSpamSummary,
+  resolveEffectiveAntiSpam,
+  resolveEffectiveRecaptcha,
+} from '../utils/logicEngine';
+import {
+  FORM_LABEL_STYLES,
+  FORM_THEME_PRESET_LIST,
+  resolveFormTheme,
+  THEME_ACCENT_SWATCHES,
+  THEME_SURFACE_SWATCHES,
+} from '../utils/formThemes';
 
 interface FormBuilderViewProps {
   form: WordPressForm;
   globalRecaptcha: GlobalRecaptchaConfig;
+  globalAntiSpam: GlobalAntiSpamConfig;
   onUpdateForm: (updated: WordPressForm) => void;
   onOpenPreview: () => void;
 }
@@ -102,7 +125,7 @@ const OPERATORS: Array<{ value: ConditionOperator; label: string }> = [
 ];
 
 function createDefaultField(type: FieldType, count: number): FormField {
-  const id = `f_${type}_${Date.now().toString(36)}_${count}`;
+  const id = `f_${type}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}_${count}`;
   const labels: Record<FieldType, string> = {
     text: 'Single Line Text',
     textarea: 'Message',
@@ -178,6 +201,7 @@ function createDefaultField(type: FieldType, count: number): FormField {
 export function FormBuilderView({
   form,
   globalRecaptcha,
+  globalAntiSpam,
   onUpdateForm,
   onOpenPreview,
 }: FormBuilderViewProps) {
@@ -186,9 +210,13 @@ export function FormBuilderView({
   );
   const [fieldTab, setFieldTab] = useState<'general' | 'appearance' | 'logic'>('general');
   const [formSettingsTab, setFormSettingsTab] = useState<
-    'general' | 'spam' | 'confirmations' | 'notifications' | 'webhooks'
+    'general' | 'theme' | 'spam' | 'confirmations' | 'notifications' | 'webhooks'
   >('general');
   const [inspectorMode, setInspectorMode] = useState<'field' | 'form'>('field');
+
+  useEffect(() => {
+    setSelectedFieldId(form.fields[0]?.id ?? null);
+  }, [form.id]);
 
   const selectedField =
     inspectorMode === 'field'
@@ -229,7 +257,7 @@ export function FormBuilderView({
   const handleDuplicateField = (field: FormField, index: number) => {
     const dup: FormField = {
       ...JSON.parse(JSON.stringify(field)),
-      id: `${field.id}_copy_${Date.now().toString(36)}`,
+      id: `${field.id}_copy_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       label: `${field.label} (Copy)`,
     };
     const copy = [...form.fields];
@@ -247,15 +275,33 @@ export function FormBuilderView({
     }
   };
 
-  const otherInputFields = form.fields.filter(
-    (f) =>
-      f.id !== selectedField?.id &&
-      !['section', 'page_break', 'html', 'recaptcha'].includes(f.type)
+  const otherInputFields = useMemo(
+    () =>
+      form.fields.filter(
+        (f) =>
+          f.id !== selectedField?.id &&
+          !['section', 'page_break', 'html', 'recaptcha'].includes(f.type)
+      ),
+    [form.fields, selectedField?.id]
   );
 
-  const effectiveRecaptcha = resolveEffectiveRecaptcha(form, globalRecaptcha);
+  const effectiveRecaptcha = useMemo(
+    () => resolveEffectiveRecaptcha(form, globalRecaptcha),
+    [form, globalRecaptcha]
+  );
+  const effectiveAntiSpam = useMemo(
+    () => resolveEffectiveAntiSpam(form, globalAntiSpam),
+    [form, globalAntiSpam]
+  );
+  const resolvedTheme = useMemo(
+    () => resolveFormTheme(form.settings.theme, form.settings.labelPlacement),
+    [form.settings.theme, form.settings.labelPlacement]
+  );
   const formRecaptcha: FormRecaptchaSettings = form.settings.recaptcha ?? {
     mode: 'inherit',
+  };
+  const formAntiSpam: FormAntiSpamSettings = form.settings.antiSpam ?? {
+    challengeMode: 'inherit',
   };
 
   const updateFormRecaptcha = (patch: Partial<FormRecaptchaSettings>) => {
@@ -269,6 +315,72 @@ export function FormBuilderView({
       },
     });
   };
+
+  const updateFormAntiSpam = (patch: Partial<FormAntiSpamSettings>) => {
+    commitForm({
+      settings: {
+        ...form.settings,
+        antiSpam: {
+          ...formAntiSpam,
+          ...patch,
+        },
+      },
+    });
+  };
+
+  const updateFormTheme = (patch: Partial<FormThemeConfig>) => {
+    const current: FormThemeConfig = form.settings.theme ?? {
+      preset: resolvedTheme.preset,
+      labelStyle: resolvedTheme.labelStyle,
+    };
+    const nextTheme: FormThemeConfig = {
+      ...current,
+      ...patch,
+    };
+    const nextPlacement =
+      nextTheme.labelStyle === 'left'
+        ? 'left'
+        : nextTheme.labelStyle === 'top'
+          ? 'top'
+          : form.settings.labelPlacement;
+    commitForm({
+      settings: {
+        ...form.settings,
+        labelPlacement: nextPlacement,
+        theme: nextTheme,
+      },
+    });
+  };
+
+  const selectThemePreset = (preset: FormThemePreset) => {
+    const keepLabelStyle = form.settings.theme?.labelStyle ?? resolvedTheme.labelStyle;
+    commitForm({
+      settings: {
+        ...form.settings,
+        theme: {
+          preset,
+          labelStyle: keepLabelStyle,
+        },
+      },
+    });
+  };
+
+  const resetThemeToPreset = () => {
+    commitForm({
+      settings: {
+        ...form.settings,
+        labelPlacement: 'top',
+        theme: {
+          preset: resolvedTheme.preset,
+          labelStyle: 'top',
+        },
+      },
+    });
+  };
+
+  const activeLabelStyleMeta =
+    FORM_LABEL_STYLES.find((s) => s.id === resolvedTheme.labelStyle) ??
+    FORM_LABEL_STYLES[0];
 
   const recaptchaVersionLabel = (version: RecaptchaVersion): string => {
     if (version === 'v3') return 'reCAPTCHA v3 (Score-based)';
@@ -293,20 +405,39 @@ export function FormBuilderView({
           />
           <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
             Shortcode [formaforge id=&quot;{form.numericId}&quot;] · {form.fields.length}{' '}
-            field{form.fields.length === 1 ? '' : 's'} · {form.notifications.length}{' '}
-            notification{form.notifications.length === 1 ? '' : 's'} ·{' '}
-            {effectiveRecaptcha.enabled
-              ? recaptchaVersionLabel(effectiveRecaptcha.version)
-              : 'reCAPTCHA Off'}
+            field{form.fields.length === 1 ? '' : 's'} · Theme: {resolvedTheme.name} ({activeLabelStyleMeta.name}) ·{' '}
+            {formatAntiSpamSummary(effectiveAntiSpam, effectiveRecaptcha)}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex w-full max-w-full flex-wrap items-center gap-2 sm:w-auto">
           <button
             type="button"
-            onClick={() => setInspectorMode(inspectorMode === 'form' ? 'field' : 'form')}
+            onClick={() => {
+              setInspectorMode('form');
+              setFormSettingsTab('theme');
+            }}
             className={`inline-flex min-h-[40px] items-center gap-2 rounded-md border px-3.5 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
-              inspectorMode === 'form'
+              inspectorMode === 'form' && formSettingsTab === 'theme'
+                ? 'border-blue-600 bg-blue-50 text-blue-700'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Palette className="h-4 w-4" aria-hidden="true" />
+            <span>Theme</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (inspectorMode === 'form' && formSettingsTab !== 'theme') {
+                setInspectorMode('field');
+              } else {
+                setInspectorMode('form');
+                if (formSettingsTab === 'theme') setFormSettingsTab('general');
+              }
+            }}
+            className={`inline-flex min-h-[40px] items-center gap-2 rounded-md border px-3.5 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
+              inspectorMode === 'form' && formSettingsTab !== 'theme'
                 ? 'border-blue-600 bg-blue-50 text-blue-700'
                 : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
             }`}
@@ -418,7 +549,7 @@ export function FormBuilderView({
                           onClick={() => handleMoveField(idx, -1)}
                           disabled={idx === 0}
                           aria-label={`Move ${field.label} up`}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-500 hover:bg-white hover:text-slate-900 disabled:opacity-30"
+                          className="inline-flex h-9 w-9 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-500 hover:bg-white hover:text-slate-900 disabled:opacity-30"
                         >
                           <ArrowUp className="h-3.5 w-3.5" />
                         </button>
@@ -427,7 +558,7 @@ export function FormBuilderView({
                           onClick={() => handleMoveField(idx, 1)}
                           disabled={idx === form.fields.length - 1}
                           aria-label={`Move ${field.label} down`}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-500 hover:bg-white hover:text-slate-900 disabled:opacity-30"
+                          className="inline-flex h-9 w-9 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-500 hover:bg-white hover:text-slate-900 disabled:opacity-30"
                         >
                           <ArrowDown className="h-3.5 w-3.5" />
                         </button>
@@ -435,7 +566,7 @@ export function FormBuilderView({
                           type="button"
                           onClick={() => handleDuplicateField(field, idx)}
                           aria-label={`Duplicate ${field.label}`}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-500 hover:bg-white hover:text-slate-900"
+                          className="inline-flex h-9 w-9 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-500 hover:bg-white hover:text-slate-900"
                         >
                           <CopyPlus className="h-3.5 w-3.5" />
                         </button>
@@ -443,7 +574,7 @@ export function FormBuilderView({
                           type="button"
                           onClick={() => handleDeleteField(field.id)}
                           aria-label={`Delete ${field.label}`}
-                          className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          className="inline-flex h-9 w-9 sm:h-7 sm:w-7 items-center justify-center rounded text-slate-400 hover:bg-red-50 hover:text-red-600"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -878,14 +1009,14 @@ export function FormBuilderView({
                                 key={sf.id}
                                 className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5 space-y-2"
                               >
-                                <div className="flex items-center gap-1.5 min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0 sm:flex-nowrap">
                                   <input
                                     type="text"
                                     aria-label={`Column ${sfIdx + 1} label`}
                                     value={sf.label}
                                     onChange={(e) => updateSub({ label: e.target.value })}
                                     placeholder="Column label"
-                                    className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+                                    className="min-w-[110px] flex-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs"
                                   />
                                   <select
                                     aria-label={`Column ${sfIdx + 1} type`}
@@ -920,7 +1051,7 @@ export function FormBuilderView({
                                         repeaterFields: next,
                                       });
                                     }}
-                                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
+                                    className="flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30"
                                   >
                                     <Trash2 className="h-3.5 w-3.5" />
                                   </button>
@@ -1011,7 +1142,7 @@ export function FormBuilderView({
                                 next[cIdx] = { ...choice, label: e.target.value };
                                 handleUpdateField(selectedField.id, { choices: next });
                               }}
-                              className="col-span-5 rounded border border-slate-300 px-2 py-1.5 text-xs"
+                              className="col-span-12 sm:col-span-5 rounded border border-slate-300 px-2 py-1.5 text-xs"
                               placeholder="Label"
                             />
                             <input
@@ -1023,7 +1154,7 @@ export function FormBuilderView({
                                 next[cIdx] = { ...choice, value: e.target.value };
                                 handleUpdateField(selectedField.id, { choices: next });
                               }}
-                              className="col-span-4 rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
+                              className="col-span-7 sm:col-span-4 rounded border border-slate-300 px-2 py-1.5 font-mono text-xs"
                               placeholder="Value"
                             />
                             <input
@@ -1036,7 +1167,7 @@ export function FormBuilderView({
                                 next[cIdx] = { ...choice, price: val };
                                 handleUpdateField(selectedField.id, { choices: next });
                               }}
-                              className="col-span-2 rounded border border-slate-300 px-1.5 py-1.5 font-mono text-xs"
+                              className="col-span-3 sm:col-span-2 rounded border border-slate-300 px-1.5 py-1.5 font-mono text-xs"
                               placeholder="$"
                             />
                             <button
@@ -1048,7 +1179,7 @@ export function FormBuilderView({
                                 );
                                 handleUpdateField(selectedField.id, { choices: next });
                               }}
-                              className="col-span-1 flex items-center justify-center text-slate-400 hover:text-red-600"
+                              className="col-span-2 sm:col-span-1 flex min-h-[32px] items-center justify-center rounded text-slate-400 hover:bg-red-50 hover:text-red-600"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -1203,7 +1334,7 @@ export function FormBuilderView({
                                   },
                                 });
                               }}
-                              className="col-span-5 rounded border border-slate-300 px-2 py-1.5 text-xs"
+                              className="col-span-12 sm:col-span-5 rounded border border-slate-300 px-2 py-1.5 text-xs"
                             >
                               {otherInputFields.map((f) => (
                                 <option key={f.id} value={f.id}>
@@ -1228,7 +1359,7 @@ export function FormBuilderView({
                                   },
                                 });
                               }}
-                              className="col-span-3 rounded border border-slate-300 px-1.5 py-1.5 text-xs"
+                              className="col-span-5 sm:col-span-3 rounded border border-slate-300 px-1.5 py-1.5 text-xs"
                             >
                               {OPERATORS.map((op) => (
                                 <option key={op.value} value={op.value}>
@@ -1256,7 +1387,7 @@ export function FormBuilderView({
                                 });
                               }}
                               placeholder="Value"
-                              className="col-span-3 rounded border border-slate-300 px-2 py-1.5 text-xs disabled:bg-slate-100"
+                              className="col-span-5 sm:col-span-3 rounded border border-slate-300 px-2 py-1.5 text-xs disabled:bg-slate-100"
                             />
 
                             <button
@@ -1273,7 +1404,7 @@ export function FormBuilderView({
                                   },
                                 });
                               }}
-                              className="col-span-1 flex items-center justify-center text-slate-400 hover:text-red-600"
+                              className="col-span-2 sm:col-span-1 flex min-h-[32px] items-center justify-center rounded text-slate-400 hover:bg-red-50 hover:text-red-600"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -1318,7 +1449,8 @@ export function FormBuilderView({
                   {(
                     [
                       ['general', 'General'],
-                      ['spam', 'reCAPTCHA'],
+                      ['theme', 'Theme'],
+                      ['spam', 'Anti-Spam'],
                       ['confirmations', 'Confirmations'],
                       ['notifications', 'Notifications'],
                       ['webhooks', 'Webhooks'],
@@ -1342,174 +1474,650 @@ export function FormBuilderView({
                 </div>
               </div>
 
+              {formSettingsTab === 'theme' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-900">
+                        Preset Form Themes
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Applied across Studio, WP shortcodes &amp; Gutenberg blocks.
+                      </p>
+                    </div>
+                    {resolvedTheme.hasCustomOverrides && (
+                      <button
+                        type="button"
+                        onClick={resetThemeToPreset}
+                        className="inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-blue-600 hover:bg-blue-50 whitespace-nowrap"
+                      >
+                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                        <span>Reset</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* 6 Visual Theme Preset Cards */}
+                  <div
+                    role="radiogroup"
+                    aria-label="Form preset themes"
+                    className="grid grid-cols-2 gap-2"
+                  >
+                    {FORM_THEME_PRESET_LIST.map((preset) => {
+                      const isSelected = resolvedTheme.preset === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          onClick={() => selectThemePreset(preset.id)}
+                          className={`group rounded-lg border p-2.5 text-left transition-all focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                            isSelected
+                              ? 'border-blue-600 bg-blue-50/40 ring-1 ring-blue-600'
+                              : 'border-slate-200 bg-white hover:border-slate-300'
+                          }`}
+                        >
+                          {/* Miniature Theme Preview Thumbnail */}
+                          <div
+                            className="mb-2 overflow-hidden rounded p-2"
+                            style={{
+                              backgroundColor: preset.surfaceColor,
+                              border:
+                                preset.containerBorderWidth > 0
+                                  ? `${preset.containerBorderWidth}px solid ${preset.containerBorderColor}`
+                                  : '1px dashed #e2e8f0',
+                            }}
+                          >
+                            <div
+                              className="h-1.5 w-12 rounded-xs"
+                              style={{ backgroundColor: preset.textColor, opacity: 0.85 }}
+                            />
+                            <div
+                              className="mt-1.5 h-3.5 w-full"
+                              style={{
+                                backgroundColor:
+                                  preset.inputStyle === 'filled'
+                                    ? preset.inputFilledBg
+                                    : preset.inputBg,
+                                borderBottom: `1px solid ${preset.inputBorder}`,
+                                borderTop:
+                                  preset.inputStyle === 'underline'
+                                    ? 'none'
+                                    : `1px solid ${preset.inputBorder}`,
+                                borderLeft:
+                                  preset.inputStyle === 'underline'
+                                    ? 'none'
+                                    : `1px solid ${preset.inputBorder}`,
+                                borderRight:
+                                  preset.inputStyle === 'underline'
+                                    ? 'none'
+                                    : `1px solid ${preset.inputBorder}`,
+                                borderRadius:
+                                  preset.inputStyle === 'underline'
+                                    ? '0px'
+                                    : `${Math.min(preset.borderRadius, 6)}px`,
+                              }}
+                            />
+                            <div
+                              className="mt-1.5 h-2.5 w-10"
+                              style={{
+                                backgroundColor: preset.accentColor,
+                                borderRadius: `${Math.min(preset.borderRadius, 4)}px`,
+                              }}
+                            />
+                          </div>
+
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-semibold text-slate-900">
+                              {preset.name}
+                            </span>
+                            {isSelected && (
+                              <Check className="h-3.5 w-3.5 text-blue-600 shrink-0" aria-hidden="true" />
+                            )}
+                          </div>
+                          <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-slate-500">
+                            {preset.description}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Field Label Placement & Floating Modes */}
+                  <div className="border-t border-slate-100 pt-3.5 space-y-2">
+                    <div>
+                      <p className="text-xs font-semibold text-slate-900">
+                        Field Label Style
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Place labels above, beside, inside the field, or notched on the border.
+                      </p>
+                    </div>
+                    <div
+                      role="radiogroup"
+                      aria-label="Field label style"
+                      className="grid grid-cols-2 gap-2"
+                    >
+                      {FORM_LABEL_STYLES.map((ls) => {
+                        const isSelected = resolvedTheme.labelStyle === ls.id;
+                        return (
+                          <button
+                            key={ls.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={isSelected}
+                            onClick={() => updateFormTheme({ labelStyle: ls.id as FormLabelStyle })}
+                            className={`rounded-lg border p-2 text-left transition-all focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                              isSelected
+                                ? 'border-blue-600 bg-blue-50/40 ring-1 ring-blue-600'
+                                : 'border-slate-200 bg-white hover:border-slate-300'
+                            }`}
+                          >
+                            {/* Miniature Label Placement Diagram */}
+                            <div className="mb-1.5 flex h-10 items-center justify-center rounded bg-slate-50 px-2">
+                              {ls.id === 'top' && (
+                                <div className="w-full space-y-1">
+                                  <div className="h-1.5 w-8 rounded-xs bg-slate-600" />
+                                  <div className="h-4 w-full rounded border border-slate-300 bg-white" />
+                                </div>
+                              )}
+                              {ls.id === 'left' && (
+                                <div className="flex w-full items-center gap-1.5">
+                                  <div className="h-1.5 w-7 shrink-0 rounded-xs bg-slate-600" />
+                                  <div className="h-4 flex-1 rounded border border-slate-300 bg-white" />
+                                </div>
+                              )}
+                              {ls.id === 'floating_inside' && (
+                                <div className="w-full rounded-t bg-slate-200/80 px-1.5 pt-1 pb-1 border-b-2 border-blue-600">
+                                  <div className="text-[8px] font-semibold leading-none text-blue-700">
+                                    Label
+                                  </div>
+                                  <div className="mt-0.5 text-[9px] leading-none text-slate-600">
+                                    Input text
+                                  </div>
+                                </div>
+                              )}
+                              {ls.id === 'floating_notch' && (
+                                <div className="relative mt-1 w-full rounded border border-blue-600 bg-white px-1.5 py-1.5">
+                                  <span className="absolute -top-1.5 left-1.5 bg-white px-0.5 text-[8px] font-semibold leading-none text-blue-700">
+                                    Label
+                                  </span>
+                                  <div className="text-[9px] leading-none text-slate-600">
+                                    Input text
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[11px] font-semibold text-slate-900">
+                                {ls.name}
+                              </span>
+                              {isSelected && (
+                                <Check className="h-3 w-3 text-blue-600 shrink-0" aria-hidden="true" />
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Per-Form Visual Overrides */}
+                  <div className="border-t border-slate-100 pt-3.5 space-y-3.5">
+                    <p className="text-xs font-semibold text-slate-900">
+                      Custom Overrides
+                    </p>
+
+                    {/* Accent Color */}
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <label htmlFor="theme-accent-hex" className="text-xs font-medium text-slate-700">
+                          Accent Color
+                        </label>
+                        <input
+                          id="theme-accent-hex"
+                          type="text"
+                          value={resolvedTheme.accentColor}
+                          onChange={(e) => updateFormTheme({ accentColor: e.target.value })}
+                          className="w-20 rounded border border-slate-300 px-1.5 py-0.5 font-mono text-[11px] text-slate-700"
+                        />
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {THEME_ACCENT_SWATCHES.map((sw) => (
+                          <button
+                            key={sw.hex}
+                            type="button"
+                            title={sw.name}
+                            aria-label={`Set theme accent to ${sw.name}`}
+                            aria-pressed={resolvedTheme.accentColor === sw.hex}
+                            onClick={() => updateFormTheme({ accentColor: sw.hex })}
+                            className={`h-6 w-6 rounded-full border transition-transform ${
+                              resolvedTheme.accentColor === sw.hex
+                                ? 'scale-110 ring-2 ring-blue-600 ring-offset-1 border-white'
+                                : 'border-slate-300 hover:scale-105'
+                            }`}
+                            style={{ backgroundColor: sw.hex }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Surface Background */}
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <label htmlFor="theme-surface-hex" className="text-xs font-medium text-slate-700">
+                          Surface Background
+                        </label>
+                        <input
+                          id="theme-surface-hex"
+                          type="text"
+                          value={resolvedTheme.surfaceColor}
+                          onChange={(e) => updateFormTheme({ surfaceColor: e.target.value })}
+                          className="w-20 rounded border border-slate-300 px-1.5 py-0.5 font-mono text-[11px] text-slate-700"
+                        />
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {THEME_SURFACE_SWATCHES.map((sw) => (
+                          <button
+                            key={sw.hex}
+                            type="button"
+                            title={sw.name}
+                            aria-label={`Set theme surface to ${sw.name}`}
+                            aria-pressed={resolvedTheme.surfaceColor === sw.hex}
+                            onClick={() => updateFormTheme({ surfaceColor: sw.hex })}
+                            className={`h-6 w-6 rounded-full border transition-transform ${
+                              resolvedTheme.surfaceColor === sw.hex
+                                ? 'scale-110 ring-2 ring-blue-600 ring-offset-1 border-slate-400'
+                                : 'border-slate-300 hover:scale-105'
+                            }`}
+                            style={{ backgroundColor: sw.hex }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Corner Radius */}
+                    <div>
+                      <div className="flex items-center justify-between text-xs">
+                        <label htmlFor="theme-border-radius" className="font-medium text-slate-700">
+                          Corner Radius
+                        </label>
+                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          {resolvedTheme.borderRadius}px
+                        </span>
+                      </div>
+                      <input
+                        id="theme-border-radius"
+                        type="range"
+                        min={0}
+                        max={24}
+                        step={2}
+                        value={resolvedTheme.borderRadius}
+                        onChange={(e) =>
+                          updateFormTheme({ borderRadius: Number(e.target.value) })
+                        }
+                        className="mt-1 w-full accent-blue-600"
+                      />
+                    </div>
+
+                    {/* Input Style */}
+                    <div>
+                      <span className="block text-xs font-medium text-slate-700">
+                        Input Style
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Input field style"
+                        className="mt-1.5 grid grid-cols-3 gap-1 rounded-md bg-slate-100 p-1"
+                      >
+                        {(
+                          [
+                            ['outlined', 'Outlined'],
+                            ['filled', 'Filled'],
+                            ['underline', 'Underline'],
+                          ] as const
+                        ).map(([styleId, label]) => (
+                          <button
+                            key={styleId}
+                            type="button"
+                            aria-pressed={resolvedTheme.inputStyle === styleId}
+                            onClick={() =>
+                              updateFormTheme({ inputStyle: styleId as FormInputStyle })
+                            }
+                            className={`rounded px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                              resolvedTheme.inputStyle === styleId
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Button Style */}
+                    <div>
+                      <span className="block text-xs font-medium text-slate-700">
+                        Submit Button Style
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="Submit button style"
+                        className="mt-1.5 grid grid-cols-3 gap-1 rounded-md bg-slate-100 p-1"
+                      >
+                        {(
+                          [
+                            ['solid', 'Solid'],
+                            ['outline', 'Outline'],
+                            ['full', 'Full Width'],
+                          ] as const
+                        ).map(([btnId, label]) => (
+                          <button
+                            key={btnId}
+                            type="button"
+                            aria-pressed={resolvedTheme.buttonStyle === btnId}
+                            onClick={() =>
+                              updateFormTheme({ buttonStyle: btnId as FormButtonStyle })
+                            }
+                            className={`rounded px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                              resolvedTheme.buttonStyle === btnId
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {formSettingsTab === 'spam' && (
                 <div className="space-y-4">
+                  {/* Effective Anti-Spam & CAPTCHA Policy Summary */}
                   <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 space-y-1">
                     <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-                      <ShieldCheck className="h-3.5 w-3.5 text-blue-600" aria-hidden="true" />
-                      <span>
-                        Effective Policy:{' '}
-                        {effectiveRecaptcha.enabled
-                          ? recaptchaVersionLabel(effectiveRecaptcha.version)
-                          : 'Disabled'}
-                      </span>
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+                      <span>Active Protection</span>
                     </div>
-                    <p className="text-slate-500 tabular-nums">
-                      Source:{' '}
-                      {effectiveRecaptcha.source === 'custom'
-                        ? 'Per-Form Override'
-                        : effectiveRecaptcha.source === 'global'
-                          ? 'Global Plugin Default'
-                          : 'Disabled'}
-                      {effectiveRecaptcha.enabled && effectiveRecaptcha.version === 'v3'
-                        ? ` · Min Score ${effectiveRecaptcha.scoreThreshold.toFixed(1)}`
-                        : ''}
+                    <p className="text-slate-600 leading-relaxed tabular-nums">
+                      {formatAntiSpamSummary(effectiveAntiSpam, effectiveRecaptcha)}
                     </p>
                   </div>
 
-                  <div>
-                    <label htmlFor="fs-recaptcha-mode" className="block text-xs font-medium text-slate-700">
-                      Google reCAPTCHA Scope
-                    </label>
-                    <select
-                      id="fs-recaptcha-mode"
-                      value={formRecaptcha.mode}
-                      onChange={(e) => {
-                        const mode = e.target.value as FormRecaptchaSettings['mode'];
-                        updateFormRecaptcha({
-                          mode,
-                          version:
-                            mode === 'custom'
-                              ? formRecaptcha.version ?? globalRecaptcha.version
-                              : formRecaptcha.version,
-                          scoreThreshold:
-                            mode === 'custom'
-                              ? formRecaptcha.scoreThreshold ?? globalRecaptcha.scoreThreshold
-                              : formRecaptcha.scoreThreshold,
-                        });
-                      }}
-                      className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-                    >
-                      <option value="inherit">Inherit Global Plugin Default</option>
-                      <option value="custom">Custom Per-Form Override</option>
-                      <option value="disabled">Disable on This Form</option>
-                    </select>
-                  </div>
+                  {/* Per-Form Challenge & Automated Guards */}
+                  <div className="space-y-3">
+                    <div>
+                      <label htmlFor="fs-antispam-provider" className="block text-xs font-medium text-slate-700">
+                        Challenge Provider Override
+                      </label>
+                      <select
+                        id="fs-antispam-provider"
+                        value={formAntiSpam.challengeMode ?? 'inherit'}
+                        onChange={(e) =>
+                          updateFormAntiSpam({
+                            challengeMode: e.target.value as 'inherit' | AntiSpamChallengeProvider,
+                          })
+                        }
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                      >
+                        <option value="inherit">
+                          Inherit Global ({globalAntiSpam.challengeProvider === 'none'
+                            ? 'None'
+                            : globalAntiSpam.challengeProvider === 'turnstile'
+                              ? 'Cloudflare Turnstile'
+                              : globalAntiSpam.challengeProvider === 'hcaptcha'
+                                ? 'hCaptcha'
+                                : 'Math Challenge'})
+                        </option>
+                        <option value="none">None (Zero-Friction Guards Only)</option>
+                        <option value="turnstile">Cloudflare Turnstile</option>
+                        <option value="hcaptcha">hCaptcha</option>
+                        <option value="math">Built-in Math Challenge (No Keys)</option>
+                      </select>
+                    </div>
 
-                  {formRecaptcha.mode === 'custom' && (
-                    <div className="space-y-3 border-t border-slate-100 pt-3">
-                      <div>
-                        <label htmlFor="fs-recaptcha-version" className="block text-xs font-medium text-slate-700">
-                          Override Version
-                        </label>
-                        <select
-                          id="fs-recaptcha-version"
-                          value={formRecaptcha.version ?? globalRecaptcha.version}
+                    <div className="space-y-2 rounded-md border border-slate-200 bg-white p-3">
+                      <p className="text-xs font-semibold text-slate-900">
+                        Automated Anti-Spam Guards
+                      </p>
+
+                      <label className="flex min-h-[32px] items-center justify-between gap-2 text-xs text-slate-700">
+                        <span>Hidden Honeypot Field</span>
+                        <input
+                          type="checkbox"
+                          checked={form.settings.honeypotEnabled}
                           onChange={(e) =>
-                            updateFormRecaptcha({
-                              version: e.target.value as RecaptchaVersion,
+                            commitForm({
+                              settings: { ...form.settings, honeypotEnabled: e.target.checked },
                             })
                           }
-                          className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-                        >
-                          <option value="v3">reCAPTCHA v3 (Score-based)</option>
-                          <option value="v2_checkbox">reCAPTCHA v2 (Checkbox)</option>
-                          <option value="v2_invisible">reCAPTCHA v2 (Invisible Badge)</option>
-                        </select>
-                      </div>
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                        />
+                      </label>
 
-                      {(formRecaptcha.version ?? globalRecaptcha.version) === 'v3' ? (
-                        <>
-                          <div>
-                            <label
-                              htmlFor="fs-recaptcha-threshold"
-                              className="block text-xs font-medium text-slate-700 tabular-nums"
-                            >
-                              v3 Score Threshold (
-                              {(
-                                formRecaptcha.scoreThreshold ??
-                                globalRecaptcha.scoreThreshold
-                              ).toFixed(1)}
-                              )
-                            </label>
-                            <input
-                              id="fs-recaptcha-threshold"
-                              type="range"
-                              min="0.1"
-                              max="0.9"
-                              step="0.1"
-                              value={
-                                formRecaptcha.scoreThreshold ??
-                                globalRecaptcha.scoreThreshold
-                              }
-                              onChange={(e) =>
-                                updateFormRecaptcha({
-                                  scoreThreshold: Number(e.target.value),
-                                })
-                              }
-                              className="mt-1.5 w-full accent-blue-600"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="fs-recaptcha-action" className="block text-xs font-medium text-slate-700">
-                              v3 Action Name
-                            </label>
-                            <input
-                              id="fs-recaptcha-action"
-                              type="text"
-                              value={formRecaptcha.actionName ?? `formaforge_form_${form.numericId}`}
-                              onChange={(e) =>
-                                updateFormRecaptcha({ actionName: e.target.value })
-                              }
-                              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900"
-                            />
-                          </div>
-                        </>
-                      ) : (
-                        <>
-                          <div>
-                            <label htmlFor="fs-recaptcha-theme" className="block text-xs font-medium text-slate-700">
-                              Widget Theme
+                      {(
+                        [
+                          [
+                            'timeTrapEnabled',
+                            `Minimum Fill Time-Trap (${globalAntiSpam.minSubmitSeconds}s)`,
+                            globalAntiSpam.timeTrapEnabled,
+                          ],
+                          [
+                            'rateLimitEnabled',
+                            `Per-IP Rate Limit (${globalAntiSpam.rateLimitMax}/${globalAntiSpam.rateLimitWindowMinutes}m)`,
+                            globalAntiSpam.rateLimitEnabled,
+                          ],
+                          [
+                            'blockDisposableEmails',
+                            'Block Disposable Email Domains',
+                            globalAntiSpam.blockDisposableEmails,
+                          ],
+                          [
+                            'keywordBlocklistEnabled',
+                            'Keyword & Link Limit Filter',
+                            globalAntiSpam.keywordBlocklistEnabled,
+                          ],
+                          [
+                            'akismetEnabled',
+                            'Akismet Native WP Filter',
+                            globalAntiSpam.akismetEnabled,
+                          ],
+                        ] as const
+                      ).map(([key, label, globalDefault]) => {
+                        const overrideVal = formAntiSpam[key];
+                        const selectVal =
+                          overrideVal === undefined
+                            ? 'inherit'
+                            : overrideVal
+                              ? 'enabled'
+                              : 'disabled';
+                        return (
+                          <div
+                            key={key}
+                            className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2 text-xs"
+                          >
+                            <label htmlFor={`fs-as-${key}`} className="text-slate-700">
+                              {label}
                             </label>
                             <select
-                              id="fs-recaptcha-theme"
-                              value={formRecaptcha.theme ?? globalRecaptcha.theme}
-                              onChange={(e) =>
-                                updateFormRecaptcha({
-                                  theme: e.target.value as RecaptchaTheme,
-                                })
-                              }
-                              className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                              id={`fs-as-${key}`}
+                              value={selectVal}
+                              onChange={(e) => {
+                                const v = e.target.value;
+                                updateFormAntiSpam({
+                                  [key]:
+                                    v === 'inherit'
+                                      ? undefined
+                                      : v === 'enabled',
+                                } as Partial<FormAntiSpamSettings>);
+                              }}
+                              className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800"
                             >
-                              <option value="light">Light</option>
-                              <option value="dark">Dark</option>
+                              <option value="inherit">
+                                Inherit ({globalDefault ? 'On' : 'Off'})
+                              </option>
+                              <option value="enabled">Force On</option>
+                              <option value="disabled">Disable</option>
                             </select>
                           </div>
-                          {(formRecaptcha.version ?? globalRecaptcha.version) ===
-                            'v2_checkbox' && (
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Optional Google reCAPTCHA Scope */}
+                  <div className="border-t border-slate-200 pt-3 space-y-3">
+                    <div>
+                      <label htmlFor="fs-recaptcha-mode" className="block text-xs font-medium text-slate-700">
+                        Google reCAPTCHA Scope (Optional)
+                      </label>
+                      <select
+                        id="fs-recaptcha-mode"
+                        value={formRecaptcha.mode}
+                        onChange={(e) => {
+                          const mode = e.target.value as FormRecaptchaSettings['mode'];
+                          updateFormRecaptcha({
+                            mode,
+                            version:
+                              mode === 'custom'
+                                ? formRecaptcha.version ?? globalRecaptcha.version
+                                : formRecaptcha.version,
+                            scoreThreshold:
+                              mode === 'custom'
+                                ? formRecaptcha.scoreThreshold ?? globalRecaptcha.scoreThreshold
+                                : formRecaptcha.scoreThreshold,
+                          });
+                        }}
+                        className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                      >
+                        <option value="inherit">
+                          Inherit Global Default ({globalRecaptcha.enabled ? 'Enabled' : 'Disabled'})
+                        </option>
+                        <option value="custom">Enable Custom Per-Form Override</option>
+                        <option value="disabled">Disable on This Form</option>
+                      </select>
+                    </div>
+
+                    {formRecaptcha.mode === 'custom' && (
+                      <div className="space-y-3 border-t border-slate-100 pt-3">
+                        <div>
+                          <label htmlFor="fs-recaptcha-version" className="block text-xs font-medium text-slate-700">
+                            Override Version
+                          </label>
+                          <select
+                            id="fs-recaptcha-version"
+                            value={formRecaptcha.version ?? globalRecaptcha.version}
+                            onChange={(e) =>
+                              updateFormRecaptcha({
+                                version: e.target.value as RecaptchaVersion,
+                              })
+                            }
+                            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                          >
+                            <option value="v3">reCAPTCHA v3 (Score-based)</option>
+                            <option value="v2_checkbox">reCAPTCHA v2 (Checkbox)</option>
+                            <option value="v2_invisible">reCAPTCHA v2 (Invisible Badge)</option>
+                          </select>
+                        </div>
+
+                        {(formRecaptcha.version ?? globalRecaptcha.version) === 'v3' ? (
+                          <>
                             <div>
-                              <label htmlFor="fs-recaptcha-size" className="block text-xs font-medium text-slate-700">
-                                Checkbox Size
+                              <label
+                                htmlFor="fs-recaptcha-threshold"
+                                className="block text-xs font-medium text-slate-700 tabular-nums"
+                              >
+                                v3 Score Threshold (
+                                {(
+                                  formRecaptcha.scoreThreshold ??
+                                  globalRecaptcha.scoreThreshold
+                                ).toFixed(1)}
+                                )
                               </label>
-                              <select
-                                id="fs-recaptcha-size"
-                                value={formRecaptcha.size ?? globalRecaptcha.size}
+                              <input
+                                id="fs-recaptcha-threshold"
+                                type="range"
+                                min="0.1"
+                                max="0.9"
+                                step="0.1"
+                                value={
+                                  formRecaptcha.scoreThreshold ??
+                                  globalRecaptcha.scoreThreshold
+                                }
                                 onChange={(e) =>
                                   updateFormRecaptcha({
-                                    size: e.target.value as RecaptchaSize,
+                                    scoreThreshold: Number(e.target.value),
+                                  })
+                                }
+                                className="mt-1.5 w-full accent-blue-600"
+                              />
+                            </div>
+                            <div>
+                              <label htmlFor="fs-recaptcha-action" className="block text-xs font-medium text-slate-700">
+                                v3 Action Name
+                              </label>
+                              <input
+                                id="fs-recaptcha-action"
+                                type="text"
+                                value={formRecaptcha.actionName ?? `formaforge_form_${form.numericId}`}
+                                onChange={(e) =>
+                                  updateFormRecaptcha({ actionName: e.target.value })
+                                }
+                                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900"
+                              />
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div>
+                              <label htmlFor="fs-recaptcha-theme" className="block text-xs font-medium text-slate-700">
+                                Widget Theme
+                              </label>
+                              <select
+                                id="fs-recaptcha-theme"
+                                value={formRecaptcha.theme ?? globalRecaptcha.theme}
+                                onChange={(e) =>
+                                  updateFormRecaptcha({
+                                    theme: e.target.value as RecaptchaTheme,
                                   })
                                 }
                                 className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
                               >
-                                <option value="normal">Normal</option>
-                                <option value="compact">Compact</option>
+                                <option value="light">Light</option>
+                                <option value="dark">Dark</option>
                               </select>
                             </div>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  )}
+                            {(formRecaptcha.version ?? globalRecaptcha.version) ===
+                              'v2_checkbox' && (
+                              <div>
+                                <label htmlFor="fs-recaptcha-size" className="block text-xs font-medium text-slate-700">
+                                  Checkbox Size
+                                </label>
+                                <select
+                                  id="fs-recaptcha-size"
+                                  value={formRecaptcha.size ?? globalRecaptcha.size}
+                                  onChange={(e) =>
+                                    updateFormRecaptcha({
+                                      size: e.target.value as RecaptchaSize,
+                                    })
+                                  }
+                                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+                                >
+                                  <option value="normal">Normal</option>
+                                  <option value="compact">Compact</option>
+                                </select>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 

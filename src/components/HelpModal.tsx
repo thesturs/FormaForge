@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import {
   APP_VERSION,
@@ -12,10 +12,21 @@ interface HelpModalProps {
   onClose: () => void;
 }
 
-type DocTab = 'install' | 'recaptcha' | 'mailer' | 'migration' | 'logic' | 'api';
+type DocTab = 'install' | 'updates' | 'recaptcha' | 'mailer' | 'migration' | 'logic' | 'api';
 
 export function HelpModal({ open, onClose }: HelpModalProps) {
   const [tab, setTab] = useState<DocTab>('install');
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -60,7 +71,8 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
           {(
             [
               ['install', 'WP Installation'],
-              ['recaptcha', 'Google reCAPTCHA'],
+              ['updates', 'Drive & Auto-Updates'],
+              ['recaptcha', 'Anti-Spam & CAPTCHA'],
               ['mailer', 'Mailgun & SMTP'],
               ['migration', 'Plugin Migration'],
               ['logic', 'Logic & Formulas'],
@@ -92,19 +104,53 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
               </h3>
               <ol className="list-decimal space-y-2 pl-5">
                 <li>
-                  Open the <strong>WP Plugin Bundle</strong> tab, preview the native WordPress screens in <strong>WP-Admin Live Preview</strong>, review your plugin slug, global Google reCAPTCHA defaults, and global Mailgun/SMTP delivery settings, then click <strong>Download Plugin (.zip)</strong>.
+                  Open the <strong>WP Plugin Bundle</strong> tab, preview the native WordPress screens in <strong>WP-Admin Live Preview</strong>, review your plugin slug, global <strong>Anti-Spam &amp; Challenge</strong> guards (with optional Google reCAPTCHA disabled by default), and global Mailgun/SMTP delivery settings, then click <strong>Download Plugin (.zip)</strong>.
                 </li>
                 <li>
                   In your WordPress dashboard, navigate to <strong>Plugins &rarr; Add New &rarr; Upload Plugin</strong> and upload <code className="font-mono text-xs">formaforge-{WP_PLUGIN_VERSION}.zip</code>.
                 </li>
                 <li>
-                  Activate the plugin. On activation, <code className="font-mono text-xs">FF_Activator::activate()</code> provisions the custom <code className="font-mono text-xs">wp_formaforge_forms</code>, <code className="font-mono text-xs">wp_formaforge_entries</code>, and <code className="font-mono text-xs">wp_formaforge_mail_logs</code> tables, seeds your default anti-spam and mailer configuration, and imports your bundled Studio forms automatically.
+                  Activate the plugin. On activation, <code className="font-mono text-xs">FF_Activator::activate()</code> provisions the custom <code className="font-mono text-xs">wp_formaforge_forms</code>, <code className="font-mono text-xs">wp_formaforge_entries</code>, and <code className="font-mono text-xs">wp_formaforge_mail_logs</code> tables with composite SQL indexes (<code className="font-mono text-xs">status_updated</code>, <code className="font-mono text-xs">form_status_created</code>, <code className="font-mono text-xs">starred_created</code>, <code className="font-mono text-xs">entry_sent</code>, <code className="font-mono text-xs">form_status_sent</code>), seeds your default anti-spam and mailer configuration, and imports your bundled Studio forms automatically.
                 </li>
                 <li>
-                  Manage everything natively inside <strong>wp-admin</strong> with zero build step across all 6 plugin menus: <strong>All Forms</strong>, <strong>Form Builder</strong> (all 26 field types including dynamic <strong>Repeater</strong> rows, conditional logic, formulas, confirmations, notifications, and webhooks), <strong>Entries</strong> (moderation, structured repeater tables, CSV export, and per-entry mail logs), <strong>Import / Export</strong>, <strong>reCAPTCHA</strong>, and <strong>Mail &amp; SMTP</strong>.
+                  Manage everything natively inside <strong>wp-admin</strong> with zero build step across all 7 plugin menus: <strong>All Forms</strong>, <strong>Form Builder</strong> (all 26 field types including dynamic <strong>Repeater</strong> rows, <strong>6 Preset Form Themes</strong>, <strong>Floating Inside &amp; Floating on Border</strong> field labels, conditional logic, formulas, confirmations, notifications, and webhooks), <strong>Entries</strong> (moderation, structured repeater tables, CSV export, and per-entry mail logs), <strong>Import / Export</strong>, <strong>Anti-Spam</strong>, <strong>Mail &amp; SMTP</strong>, and <strong>Updates</strong>.
                 </li>
                 <li>
-                  Embed forms in the WordPress Block Editor with the upgraded Block API v3 <strong>FormaForge Form</strong> Gutenberg block—featuring live <code className="font-mono text-xs">ServerSideRender</code> preview, 3 theme presets (<em>Default</em>, <em>Card Surface</em>, <em>Minimal Borderless</em>), Accent &amp; Surface color palettes, Corner Radius &amp; Padding sliders, and Wide/Full alignment—or use <code className="font-mono text-xs">[formaforge id=&quot;1&quot;]</code>. Preview block layouts and copy serialized markup directly inside <strong>WP-Admin Live Preview &rarr; Gutenberg Block</strong>.
+                  Customize each form&apos;s appearance in <strong>Form Builder &rarr; Theme</strong> (or audition live in the <strong>Live Simulator</strong>) with 6 preset themes (<em>Classic</em>, <em>Card</em>, <em>Minimal</em>, <em>Dark</em>, <em>Editorial</em>, <em>Bold</em>), Accent &amp; Surface color overrides, Corner Radius, Input &amp; Button styles, and 4 Field Label styles (<em>Above Field</em>, <em>Left of Field</em>, <em>Floating Inside</em>, and <em>Floating on Border</em>).
+                </li>
+                <li>
+                  Embed forms in the WordPress Block Editor with the Block API v3 <strong>FormaForge Form</strong> Gutenberg block—defaulting to <strong>Inherit Form Theme</strong> with live <code className="font-mono text-xs">ServerSideRender</code> preview and optional per-block overrides across all 6 presets, Accent &amp; Surface palettes, Corner Radius, Padding, and Wide/Full alignment—or use <code className="font-mono text-xs">[formaforge id=&quot;1&quot;]</code>. Preview block layouts and copy serialized markup inside <strong>WP-Admin Live Preview &rarr; Gutenberg Block</strong>.
+                </li>
+                <li>
+                  <strong>Built-In Speed &amp; Caching (v{WP_PLUGIN_VERSION})</strong>: Frontend CSS &amp; JavaScript are automatically minified and enqueued only on pages that render a form using WordPress 6.3+ <code className="font-mono text-xs">strategy =&gt; &apos;defer&apos;</code>, external CAPTCHA scripts and <code className="font-mono text-xs">preconnect</code> hints load strictly on demand, <code className="font-mono text-xs">FF_Updater</code> loads only inside admin/cron/REST contexts, and <code className="font-mono text-xs">FF_Cache</code> caches decoded form schemas and plugin settings via <code className="font-mono text-xs">wp_cache_*</code> with automatic invalidation on save.
+                </li>
+              </ol>
+            </>
+          )}
+
+          {tab === 'updates' && (
+            <>
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                Google Drive Release Publishing &amp; WordPress Auto-Updates
+              </h3>
+              <p>
+                FormaForge v{WP_PLUGIN_VERSION} pairs client-side Google Drive release publishing in Studio with a native WordPress {WP_TESTED_UP_TO} updater (<code className="font-mono text-xs">includes/class-ff-updater.php</code>) so every site running your plugin receives verified updates directly in <strong>WordPress Admin &rarr; Plugins</strong>.
+              </p>
+              <ol className="list-decimal space-y-2 pl-5">
+                <li>
+                  Open <strong>Drive &amp; Updates</strong> in FormaForge Studio and sign in with Google (using least-privilege <code className="font-mono text-xs">drive.file</code> and <code className="font-mono text-xs">drive.metadata.readonly</code> scopes). Access tokens are held strictly in memory and cleared on sign-out.
+                </li>
+                <li>
+                  Click <strong>Browse Drive Folders</strong> to pick a destination folder (or create one). Studio automatically inspects the folder, fills the canonical <strong>Google Drive Update Manifest URL</strong> (<code className="font-mono text-xs">https://drive.google.com/uc?export=download&amp;id=&lt;ID&gt;</code>), and enables the <strong>Embedded WordPress Plugin Updater</strong> if <code className="font-mono text-xs">formaforge-update-manifest.json</code> already exists. For empty folders, the card displays <strong>Awaiting First Publish</strong> with a secondary <strong>Initialize Manifest Link Now</strong> button (gated by confirmation) if you want to reserve the link beforehand.
+                </li>
+                <li>
+                  The <strong>Embedded WordPress Plugin Updater</strong> card stays <strong>Auto-Managed by Google Drive</strong> by default, includes an accessible <strong>Enable Self-Hosted Drive Updater</strong> switch, and keeps <strong>Manual Override</strong> collapsed until needed. Expanding <strong>Manual Override</strong> (or editing inside <strong>WP Admin &rarr; FormaForge &rarr; Updates</strong>) automatically converts pasted Google Drive share links (<code className="font-mono text-xs">/file/d/&lt;ID&gt;/view</code>, <code className="font-mono text-xs">/edit</code>, <code className="font-mono text-xs">/open?id=</code>) with strict 10&ndash;128 character Drive file ID validation while rejecting folder or non-Drive links.
+                </li>
+                <li>
+                  Enter your SemVer release version and release notes, then click <strong>Publish to Drive</strong> and confirm. Studio computes a Web Crypto SHA-256 digest, updates <code className="font-mono text-xs">formaforge.zip</code> and <code className="font-mono text-xs">formaforge-update-manifest.json</code> in place, and optionally archives <code className="font-mono text-xs">formaforge-v&#123;version&#125;.zip</code>.
+                </li>
+                <li>
+                  On WordPress, installing or upgrading with the published ZIP automatically backfills blank manifest settings while preserving custom overrides or <code className="font-mono text-xs">FORMAFORGE_UPDATE_MANIFEST_URL</code> constants in <code className="font-mono text-xs">wp-config.php</code>. Toggle <strong>Enable auto-updates</strong> on <strong>Plugins &rarr; Installed Plugins</strong> or click <strong>Check for Updates Now</strong> in <strong>WordPress Admin &rarr; FormaForge &rarr; Updates</strong> anytime.
                 </li>
               </ol>
             </>
@@ -113,23 +159,26 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
           {tab === 'recaptcha' && (
             <>
               <h3 className="font-display text-base font-semibold text-slate-900">
-                Google reCAPTCHA v2 &amp; v3 Anti-Spam Protection
+                Anti-Spam Protection Suite &amp; Optional CAPTCHA Providers
               </h3>
               <p>
-                FormaForge v{WP_PLUGIN_VERSION} supports both <strong>Google reCAPTCHA v2</strong> (Checkbox and Invisible Badge) and <strong>Google reCAPTCHA v3</strong> (Score-based verification) using a global default with per-form overrides.
+                FormaForge v{WP_PLUGIN_VERSION} ships with privacy-first, zero-API-key spam protection active out of the box, while <strong>Global Google reCAPTCHA Defaults (v2 &amp; v3) are disabled by default</strong>. Configure global policies under <strong>WP Plugin Bundle</strong> (or <em>WordPress Admin &rarr; FormaForge &rarr; Anti-Spam</em>) and override any guard per form in <strong>Form Builder &rarr; Form Settings &rarr; Anti-Spam</strong>.
               </p>
               <ul className="list-disc space-y-2 pl-5">
                 <li>
-                  <strong>Global Defaults</strong>: Configure the default version, v3 minimum score threshold (<code className="font-mono text-xs">0.1</code>&ndash;<code className="font-mono text-xs">0.9</code>), widget theme, and key provisioning strategy under <strong>WP Plugin Bundle</strong>.
+                  <strong>Automated Zero-Key Guards</strong>: Includes a <strong>Hidden Honeypot Field</strong>, HMAC-signed <strong>Minimum Fill Time-Trap</strong> (default 3s via <code className="font-mono text-xs">_ff_ts</code> / <code className="font-mono text-xs">_ff_ts_sig</code>), hashed-IP <strong>Per-IP Rate Limiting</strong> (WordPress transients), <strong>Disposable Email Guard</strong> (blocks temporary inbox domains such as <code className="font-mono text-xs">mailinator.com</code>), <strong>Keyword Blocklist &amp; Max Links Filter</strong>, and native <strong>Akismet</strong> integration when the Akismet plugin is active.
                 </li>
                 <li>
-                  <strong>Per-Form Overrides</strong>: Open any form in the <strong>Form Builder</strong>, select <strong>Form Settings &rarr; reCAPTCHA</strong> to inherit the global policy, set a custom version/threshold, or disable reCAPTCHA on that form. You can also place a dedicated <strong>reCAPTCHA</strong> field from the palette to position a v2 Checkbox anywhere on the canvas.
+                  <strong>Alternative Challenge Providers</strong>: Choose <strong>None</strong>, <strong>Cloudflare Turnstile</strong> (Managed, Non-Interactive, or Invisible), <strong>hCaptcha</strong> (Light/Dark, Normal/Compact), or the zero-dependency <strong>Built-in Math Challenge</strong> (verified server-side with HMAC-signed tokens—no external scripts or API keys required).
                 </li>
                 <li>
-                  <strong>WordPress Key Provisioning</strong>: Enter your live Google Site Key and Secret Key inside <em>WordPress Admin &rarr; FormaForge &rarr; reCAPTCHA</em>, or lock them at the server level in <code className="font-mono text-xs">wp-config.php</code> using <code className="font-mono text-xs">FORMAFORGE_RECAPTCHA_SITE_KEY</code> and <code className="font-mono text-xs">FORMAFORGE_RECAPTCHA_SECRET_KEY</code>.
+                  <strong>Optional Google reCAPTCHA (Disabled by Default)</strong>: Opt in globally under <strong>Global Google reCAPTCHA Defaults (v2 &amp; v3)</strong> or enable per form via <strong>Form Settings &rarr; Anti-Spam</strong> or by placing a <strong>reCAPTCHA</strong> field on the canvas. Supports v2 Checkbox, v2 Invisible, and v3 score thresholds (<code className="font-mono text-xs">0.1</code>&ndash;<code className="font-mono text-xs">0.9</code>).
                 </li>
                 <li>
-                  <strong>Server-Side Verification</strong>: Every submission is verified against <code className="font-mono text-xs">https://www.google.com/recaptcha/api/siteverify</code> via <code className="font-mono text-xs">FF_Recaptcha::verify_token()</code> before writing to the database.
+                  <strong>WordPress Key Provisioning (<code className="font-mono text-xs">wp-config.php</code>)</strong>: Store keys inside <em>wp-admin &rarr; FormaForge &rarr; Anti-Spam</em> or lock them via server constants: <code className="font-mono text-xs">FORMAFORGE_TURNSTILE_SITE_KEY</code> / <code className="font-mono text-xs">FORMAFORGE_TURNSTILE_SECRET_KEY</code>, <code className="font-mono text-xs">FORMAFORGE_HCAPTCHA_SITE_KEY</code> / <code className="font-mono text-xs">FORMAFORGE_HCAPTCHA_SECRET_KEY</code>, and <code className="font-mono text-xs">FORMAFORGE_RECAPTCHA_SITE_KEY</code> / <code className="font-mono text-xs">FORMAFORGE_RECAPTCHA_SECRET_KEY</code>.
+                </li>
+                <li>
+                  <strong>Server-Side Enforcement</strong>: Every submission is validated by <code className="font-mono text-xs">FF_AntiSpam::verify_submission()</code> and (when enabled) <code className="font-mono text-xs">FF_Recaptcha::verify_token()</code> before any entry is stored or notification is sent.
                 </li>
               </ul>
             </>
@@ -212,7 +261,7 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
               </h3>
               <ul className="list-disc space-y-2 pl-5">
                 <li>
-                  <strong>Shortcode &amp; Gutenberg Block API v3</strong>: Embed via <code className="font-mono text-xs">[formaforge id=&quot;1&quot; title=&quot;true&quot; description=&quot;true&quot; ajax=&quot;true&quot;]</code> or insert the <strong>FormaForge Form</strong> Gutenberg block (<code className="font-mono text-xs">blocks/form-block/block.json</code>, <code className="font-mono text-xs">editor.asset.php</code>, <code className="font-mono text-xs">editor.js</code>, <code className="font-mono text-xs">editor.css</code>, and <code className="font-mono text-xs">render.php</code>). The block renders live via <code className="font-mono text-xs">ServerSideRender</code>, exposes theme/color/radius/padding style controls in the Block Inspector, and applies sanitized CSS variables through <code className="font-mono text-xs">get_block_wrapper_attributes()</code>.
+                  <strong>Shortcode, Themes &amp; Gutenberg Block API v3</strong>: Embed via <code className="font-mono text-xs">[formaforge id=&quot;1&quot; title=&quot;true&quot; description=&quot;true&quot; ajax=&quot;true&quot;]</code> or insert the <strong>FormaForge Form</strong> Gutenberg block (<code className="font-mono text-xs">blocks/form-block/block.json</code>, <code className="font-mono text-xs">editor.asset.php</code>, <code className="font-mono text-xs">editor.js</code>, <code className="font-mono text-xs">editor.css</code>, and <code className="font-mono text-xs">render.php</code>). Both shortcodes and the Gutenberg block resolve each form&apos;s saved preset theme, floating label style (<code className="font-mono text-xs">floating_inside</code> / <code className="font-mono text-xs">floating_notch</code>), and sanitized CSS custom properties (<code className="font-mono text-xs">--ff-accent</code>, <code className="font-mono text-xs">--ff-surface</code>, <code className="font-mono text-xs">--ff-notch-bg</code>) via <code className="font-mono text-xs">FF_Renderer::resolve_theme()</code> and <code className="font-mono text-xs">get_block_wrapper_attributes()</code>.
                 </li>
                 <li>
                   <strong>Forms CRUD (Admin)</strong>: <code className="font-mono text-xs">GET/POST /wp-json/formaforge/v1/forms</code>, <code className="font-mono text-xs">GET/PUT/DELETE /forms/&#123;id&#125;</code>, and <code className="font-mono text-xs">POST /forms/&#123;id&#125;/duplicate</code>.
@@ -221,13 +270,16 @@ export function HelpModal({ open, onClose }: HelpModalProps) {
                   <strong>Entries &amp; CSV Export (Admin)</strong>: <code className="font-mono text-xs">GET /entries</code>, <code className="font-mono text-xs">PATCH/DELETE /entries/&#123;id&#125;</code>, and <code className="font-mono text-xs">GET /entries/export</code> (with spreadsheet formula-prefix neutralization).
                 </li>
                 <li>
-                  <strong>Migration &amp; Settings (Admin)</strong>: <code className="font-mono text-xs">POST /import</code>, <code className="font-mono text-xs">GET /export</code>, <code className="font-mono text-xs">GET/POST /settings/recaptcha</code>, <code className="font-mono text-xs">GET/POST /settings/mailer</code>, <code className="font-mono text-xs">POST /settings/mailer/test</code>, and <code className="font-mono text-xs">GET/DELETE /mail-logs</code>.
+                  <strong>Migration, Settings &amp; Updates (Admin)</strong>: <code className="font-mono text-xs">POST /import</code>, <code className="font-mono text-xs">GET /export</code>, <code className="font-mono text-xs">GET/POST /settings/antispam</code>, <code className="font-mono text-xs">GET/POST /settings/recaptcha</code>, <code className="font-mono text-xs">GET/POST /settings/mailer</code>, <code className="font-mono text-xs">POST /settings/mailer/test</code>, <code className="font-mono text-xs">GET/POST /settings/updater</code>, <code className="font-mono text-xs">POST /updater/check</code>, and <code className="font-mono text-xs">GET/DELETE /mail-logs</code>.
                 </li>
                 <li>
                   <strong>Public Submission</strong>: <code className="font-mono text-xs">POST /wp-json/formaforge/v1/submit</code> (and <code className="font-mono text-xs">wp_ajax_ff_submit_form</code>).
                 </li>
                 <li>
-                  <strong>Security &amp; Compliance</strong>: Every admin REST endpoint enforces <code className="font-mono text-xs">manage_options</code> and <code className="font-mono text-xs">X-WP-Nonce</code> verification, SQL queries use <code className="font-mono text-xs">$wpdb-&gt;prepare()</code>, outgoing webhooks enforce <code className="font-mono text-xs">http</code>/<code className="font-mono text-xs">https</code> via <code className="font-mono text-xs">wp_safe_remote_post()</code>, the wp-admin SPA uses safe DOM bindings (no raw HTML injection), and live secrets are masked on read.
+                  <strong>Performance &amp; Caching Architecture</strong>: Studio uses route-level code splitting with hover prefetching, debounced <code className="font-mono text-xs">localStorage</code> writes, paginated Entries rendering (<code className="font-mono text-xs">25 / 50 / 100</code> per page), and on-demand ZIP/source generation. The WordPress plugin pairs <code className="font-mono text-xs">FF_Cache</code> (<code className="font-mono text-xs">wp_cache_get</code> / <code className="font-mono text-xs">wp_cache_set</code> / <code className="font-mono text-xs">wp_cache_delete</code>) and composite SQL indexes with minified, deferred frontend scripts and <code className="font-mono text-xs">requestAnimationFrame</code>-batched logic evaluation.
+                </li>
+                <li>
+                  <strong>Security &amp; Compliance</strong>: Every admin REST endpoint enforces <code className="font-mono text-xs">manage_options</code> and <code className="font-mono text-xs">X-WP-Nonce</code> verification, public AJAX and REST submissions enforce active form status, login-required checks, HMAC-signed Time-Trap &amp; Math tokens, hashed-IP transient rate limits, Turnstile/hCaptcha/Akismet/content checks via <code className="font-mono text-xs">FF_AntiSpam</code>, and optional Google reCAPTCHA verification server-side, SQL queries use <code className="font-mono text-xs">$wpdb-&gt;prepare()</code>, outgoing webhooks enforce <code className="font-mono text-xs">http</code>/<code className="font-mono text-xs">https</code> via <code className="font-mono text-xs">wp_safe_remote_post()</code>, the wp-admin SPA uses safe DOM bindings (no raw HTML injection), and live secrets are masked on read.
                 </li>
               </ul>
             </>

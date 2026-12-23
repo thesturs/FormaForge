@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useDeferredValue, useMemo, useState } from 'react';
 import {
   Check,
   Copy,
@@ -14,15 +14,20 @@ import {
 import type {
   FormEntry,
   FormSource,
+  GlobalAntiSpamConfig,
   GlobalRecaptchaConfig,
   WordPressForm,
 } from '../types/forms';
-import { resolveEffectiveRecaptcha } from '../utils/logicEngine';
+import {
+  resolveEffectiveAntiSpam,
+  resolveEffectiveRecaptcha,
+} from '../utils/logicEngine';
 
 interface FormsListViewProps {
   forms: WordPressForm[];
   entries: FormEntry[];
   globalRecaptcha: GlobalRecaptchaConfig;
+  globalAntiSpam: GlobalAntiSpamConfig;
   onEditForm: (formId: string) => void;
   onPreviewForm: (formId: string) => void;
   onViewEntries: (formId: string) => void;
@@ -40,10 +45,11 @@ const SOURCE_LABELS: Record<FormSource, string> = {
   forminator: 'Forminator',
 };
 
-export function FormsListView({
+export const FormsListView = memo(function FormsListView({
   forms,
   entries,
   globalRecaptcha,
+  globalAntiSpam,
   onEditForm,
   onPreviewForm,
   onViewEntries,
@@ -69,8 +75,10 @@ export function FormsListView({
     return map;
   }, [entries]);
 
+  const deferredSearch = useDeferredValue(search);
+
   const filteredForms = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return forms.filter((f) => {
       if (sourceFilter !== 'all' && f.source !== sourceFilter) return false;
       if (!q) return true;
@@ -80,7 +88,7 @@ export function FormsListView({
         String(f.numericId).includes(q)
       );
     });
-  }, [forms, search, sourceFilter]);
+  }, [forms, deferredSearch, sourceFilter]);
 
   const totalFields = useMemo(
     () => forms.reduce((sum, f) => sum + f.fields.length, 0),
@@ -269,7 +277,7 @@ export function FormsListView({
                 key={key}
                 type="button"
                 onClick={() => setSourceFilter(key)}
-                className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`min-h-[38px] sm:min-h-[34px] rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                   sourceFilter === key
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -281,7 +289,7 @@ export function FormsListView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onGoToImport}
@@ -352,13 +360,28 @@ export function FormsListView({
                     (f) => f.conditionalLogic?.enabled
                   ).length;
                   const captchaPolicy = resolveEffectiveRecaptcha(form, globalRecaptcha);
-                  const captchaSummary = captchaPolicy.enabled
-                    ? captchaPolicy.version === 'v3'
-                      ? `reCAPTCHA v3`
-                      : captchaPolicy.version === 'v2_invisible'
-                        ? `reCAPTCHA v2 Invisible`
-                        : `reCAPTCHA v2`
-                    : null;
+                  const antiSpamPolicy = resolveEffectiveAntiSpam(form, globalAntiSpam);
+                  const protectionTags: string[] = [];
+                  if (antiSpamPolicy.challengeProvider === 'turnstile') {
+                    protectionTags.push('Turnstile');
+                  } else if (antiSpamPolicy.challengeProvider === 'hcaptcha') {
+                    protectionTags.push('hCaptcha');
+                  } else if (antiSpamPolicy.challengeProvider === 'math') {
+                    protectionTags.push('Math Challenge');
+                  }
+                  if (captchaPolicy.enabled) {
+                    protectionTags.push(
+                      captchaPolicy.version === 'v3'
+                        ? 'reCAPTCHA v3'
+                        : captchaPolicy.version === 'v2_invisible'
+                          ? 'reCAPTCHA v2 Invisible'
+                          : 'reCAPTCHA v2'
+                    );
+                  }
+                  if (protectionTags.length === 0 && (antiSpamPolicy.honeypotEnabled || antiSpamPolicy.timeTrapEnabled)) {
+                    protectionTags.push('Anti-Spam Guards');
+                  }
+                  const protectionSummary = protectionTags.join(' + ');
 
                   return (
                     <tr key={form.id} className="hover:bg-slate-50/80 transition-colors">
@@ -374,7 +397,7 @@ export function FormsListView({
                           ID {form.numericId}
                           {logicCount > 0 && ` · ${logicCount} conditional rule${logicCount > 1 ? 's' : ''}`}
                           {form.fields.some((f) => f.type === 'page_break') && ' · Multi-page'}
-                          {captchaSummary && ` · ${captchaSummary}`}
+                          {protectionSummary && ` · ${protectionSummary}`}
                         </div>
                       </td>
                       <td className="px-4 py-3.5">
@@ -429,7 +452,7 @@ export function FormsListView({
                             type="button"
                             onClick={() => onEditForm(form.id)}
                             aria-label={`Edit ${form.title}`}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                            className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                           >
                             <Pencil className="h-4 w-4" />
                           </button>
@@ -437,7 +460,7 @@ export function FormsListView({
                             type="button"
                             onClick={() => onPreviewForm(form.id)}
                             aria-label={`Preview ${form.title}`}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                            className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                           >
                             <Eye className="h-4 w-4" />
                           </button>
@@ -445,7 +468,7 @@ export function FormsListView({
                             type="button"
                             onClick={() => onViewEntries(form.id)}
                             aria-label={`View entries for ${form.title}`}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                            className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                           >
                             <Inbox className="h-4 w-4" />
                           </button>
@@ -453,7 +476,7 @@ export function FormsListView({
                             type="button"
                             onClick={() => onDuplicateForm(form.id)}
                             aria-label={`Duplicate ${form.title}`}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                            className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                           >
                             <CopyPlus className="h-4 w-4" />
                           </button>
@@ -461,7 +484,7 @@ export function FormsListView({
                             type="button"
                             onClick={() => onDeleteForm(form.id)}
                             aria-label={`Delete ${form.title}`}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600"
+                            className="inline-flex h-10 w-10 sm:h-9 sm:w-9 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600"
                           >
                             <Trash2 className="h-4 w-4" />
                           </button>
@@ -477,4 +500,4 @@ export function FormsListView({
       </div>
     </div>
   );
-}
+});

@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  evaluateAntiSpamSubmission,
   evaluateCalculationFormula,
   evaluateFieldVisibility,
   evaluateRecaptchaSubmission,
   evaluateSafeMathExpression,
+  formatAntiSpamSummary,
   formatMailerSummary,
   getDefaultSmtpPort,
   getMailgunEndpoint,
+  resolveEffectiveAntiSpam,
   resolveEffectiveRecaptcha,
   resolveMergeTags,
   simulateFormNotifications,
@@ -107,18 +110,28 @@ test('merge tag resolver replaces field values, calculations, and form title', (
   assert.ok(resolved.includes('elena@northwind.io'));
 });
 
-test('resolveEffectiveRecaptcha resolves global inherit, per-form override, and disabled modes', () => {
-  const globalV3 = DEFAULT_PLUGIN_CONFIG.recaptcha;
+test('resolveEffectiveRecaptcha defaults to globally disabled and resolves inherit, override, and disabled modes', () => {
+  // Global Google reCAPTCHA defaults are disabled out of the box
+  assert.equal(DEFAULT_PLUGIN_CONFIG.recaptcha.enabled, false);
 
-  // Quote form inherits global v3
+  const defaultQuotePolicy = resolveEffectiveRecaptcha(
+    SEED_FORMS[0],
+    DEFAULT_PLUGIN_CONFIG.recaptcha
+  );
+  assert.equal(defaultQuotePolicy.enabled, false);
+  assert.equal(defaultQuotePolicy.source, 'disabled');
+
+  const globalV3 = { ...DEFAULT_PLUGIN_CONFIG.recaptcha, enabled: true };
+
+  // Quote form inherits global v3 when global protection is explicitly enabled
   const quotePolicy = resolveEffectiveRecaptcha(SEED_FORMS[0], globalV3);
   assert.equal(quotePolicy.enabled, true);
   assert.equal(quotePolicy.version, 'v3');
   assert.equal(quotePolicy.source, 'global');
   assert.equal(quotePolicy.scoreThreshold, 0.5);
 
-  // Support form overrides to v2_checkbox
-  const supportPolicy = resolveEffectiveRecaptcha(SEED_FORMS[2], globalV3);
+  // Support form overrides to v2_checkbox (works even when global is disabled)
+  const supportPolicy = resolveEffectiveRecaptcha(SEED_FORMS[2], DEFAULT_PLUGIN_CONFIG.recaptcha);
   assert.equal(supportPolicy.enabled, true);
   assert.equal(supportPolicy.version, 'v2_checkbox');
   assert.equal(supportPolicy.source, 'custom');
@@ -137,10 +150,8 @@ test('resolveEffectiveRecaptcha resolves global inherit, per-form override, and 
 });
 
 test('evaluateRecaptchaSubmission enforces v2 checkbox, v2 invisible, and v3 score thresholds', () => {
-  const v2CheckboxPolicy = resolveEffectiveRecaptcha(
-    SEED_FORMS[2],
-    DEFAULT_PLUGIN_CONFIG.recaptcha
-  );
+  const globalV3 = { ...DEFAULT_PLUGIN_CONFIG.recaptcha, enabled: true };
+  const v2CheckboxPolicy = resolveEffectiveRecaptcha(SEED_FORMS[2], globalV3);
 
   // Unchecked v2 fails
   const v2Fail = evaluateRecaptchaSubmission(v2CheckboxPolicy, {
@@ -160,10 +171,7 @@ test('evaluateRecaptchaSubmission enforces v2 checkbox, v2 invisible, and v3 sco
   assert.equal(v2Pass.result?.verified, true);
 
   // v3 score evaluation against threshold 0.5
-  const v3Policy = resolveEffectiveRecaptcha(
-    SEED_FORMS[0],
-    DEFAULT_PLUGIN_CONFIG.recaptcha
-  );
+  const v3Policy = resolveEffectiveRecaptcha(SEED_FORMS[0], globalV3);
 
   const v3Bot = evaluateRecaptchaSubmission(v3Policy, {
     v2Checked: false,
@@ -186,6 +194,196 @@ test('evaluateRecaptchaSubmission enforces v2 checkbox, v2 invisible, and v3 sco
   assert.equal(v3Human.ok, true);
   assert.equal(v3Human.result?.version, 'v3');
   assert.equal(v3Human.result?.score, 0.9);
+});
+
+test('resolveEffectiveAntiSpam and formatAntiSpamSummary inherit global defaults and apply per-form overrides', () => {
+  const quoteForm = SEED_FORMS[0];
+  const defaultPolicy = resolveEffectiveAntiSpam(quoteForm, DEFAULT_PLUGIN_CONFIG.antiSpam);
+  assert.equal(defaultPolicy.honeypotEnabled, true);
+  assert.equal(defaultPolicy.timeTrapEnabled, true);
+  assert.equal(defaultPolicy.minSubmitSeconds, 3);
+  assert.equal(defaultPolicy.rateLimitEnabled, true);
+  assert.equal(defaultPolicy.blockDisposableEmails, true);
+  assert.equal(defaultPolicy.challengeProvider, 'none');
+
+  const defaultRecaptcha = resolveEffectiveRecaptcha(quoteForm, DEFAULT_PLUGIN_CONFIG.recaptcha);
+  const summary = formatAntiSpamSummary(defaultPolicy, defaultRecaptcha);
+  assert.ok(summary.includes('Honeypot'));
+  assert.ok(summary.includes('Time-Trap (3s)'));
+  assert.ok(summary.includes('Rate Limit (5/10m)'));
+  assert.ok(summary.includes('Disposable Email Guard'));
+  assert.equal(summary.includes('reCAPTCHA'), false);
+
+  const customForm = {
+    ...quoteForm,
+    settings: {
+      ...quoteForm.settings,
+      antiSpam: {
+        challengeMode: 'turnstile' as const,
+        keywordBlocklistEnabled: true,
+        akismetEnabled: true,
+        minSubmitSeconds: 5,
+      },
+    },
+  };
+  const customPolicy = resolveEffectiveAntiSpam(customForm, DEFAULT_PLUGIN_CONFIG.antiSpam);
+  assert.equal(customPolicy.challengeProvider, 'turnstile');
+  assert.equal(customPolicy.challengeSource, 'custom');
+  assert.equal(customPolicy.minSubmitSeconds, 5);
+  assert.equal(customPolicy.keywordBlocklistEnabled, true);
+  assert.equal(customPolicy.akismetEnabled, true);
+
+  const customSummary = formatAntiSpamSummary(customPolicy, defaultRecaptcha);
+  assert.ok(customSummary.includes('Cloudflare Turnstile'));
+  assert.ok(customSummary.includes('Keyword Filter'));
+  assert.ok(customSummary.includes('Akismet'));
+});
+
+test('evaluateAntiSpamSubmission enforces honeypot, time-trap, rate limit, challenges, disposable email, keywords, links, and Akismet', () => {
+  const quoteForm = SEED_FORMS[0];
+  const basePolicy = resolveEffectiveAntiSpam(quoteForm, {
+    ...DEFAULT_PLUGIN_CONFIG.antiSpam,
+    keywordBlocklistEnabled: true,
+    blockedKeywords: 'casino, crypto airdrop',
+    maxLinksAllowed: 1,
+    akismetEnabled: true,
+  });
+
+  const cleanValues = {
+    f_name: 'Elena Rostova',
+    f_email: 'elena@northwind.io',
+    f_notes: 'Looking forward to collaborating.',
+  };
+
+  // 1. Clean human submission passes
+  const pass = evaluateAntiSpamSubmission(basePolicy, cleanValues, quoteForm.fields, {
+    elapsedSeconds: 8,
+    recentSubmissionCount: 0,
+  });
+  assert.equal(pass.ok, true);
+
+  // 2. Honeypot catches bot filling hidden input
+  const hpBlock = evaluateAntiSpamSubmission(basePolicy, cleanValues, quoteForm.fields, {
+    elapsedSeconds: 8,
+    recentSubmissionCount: 0,
+    honeypotValue: 'bot@spam.example',
+  });
+  assert.equal(hpBlock.ok, false);
+  assert.equal(hpBlock.blockedBy, 'honeypot');
+
+  // 3. Time-Trap blocks instant submissions
+  const timeBlock = evaluateAntiSpamSubmission(basePolicy, cleanValues, quoteForm.fields, {
+    elapsedSeconds: 1.2,
+    recentSubmissionCount: 0,
+  });
+  assert.equal(timeBlock.ok, false);
+  assert.equal(timeBlock.blockedBy, 'time_trap');
+
+  // 4. Rate Limit blocks excessive submissions in window
+  const rateBlock = evaluateAntiSpamSubmission(basePolicy, cleanValues, quoteForm.fields, {
+    elapsedSeconds: 10,
+    recentSubmissionCount: 5,
+  });
+  assert.equal(rateBlock.ok, false);
+  assert.equal(rateBlock.blockedBy, 'rate_limit');
+
+  // 5. Disposable Email Guard blocks throwaway domains
+  const disposableBlock = evaluateAntiSpamSubmission(
+    basePolicy,
+    { ...cleanValues, f_email: 'tester@mailinator.com' },
+    quoteForm.fields,
+    { elapsedSeconds: 10, recentSubmissionCount: 0 }
+  );
+  assert.equal(disposableBlock.ok, false);
+  assert.equal(disposableBlock.blockedBy, 'disposable_email');
+
+  // 6. Keyword blocklist catches restricted terms
+  const kwBlock = evaluateAntiSpamSubmission(
+    basePolicy,
+    { ...cleanValues, f_notes: 'Claim your free Crypto Airdrop now!' },
+    quoteForm.fields,
+    { elapsedSeconds: 10, recentSubmissionCount: 0 }
+  );
+  assert.equal(kwBlock.ok, false);
+  assert.equal(kwBlock.blockedBy, 'keyword_blocklist');
+
+  // 7. Max links limit blocks link spam
+  const linkBlock = evaluateAntiSpamSubmission(
+    basePolicy,
+    { ...cleanValues, f_notes: 'See https://one.example and https://two.example' },
+    quoteForm.fields,
+    { elapsedSeconds: 10, recentSubmissionCount: 0 }
+  );
+  assert.equal(linkBlock.ok, false);
+  assert.equal(linkBlock.blockedBy, 'link_limit');
+
+  // 8. Akismet spam flag blocks flagged payloads
+  const akismetBlock = evaluateAntiSpamSubmission(basePolicy, cleanValues, quoteForm.fields, {
+    elapsedSeconds: 10,
+    recentSubmissionCount: 0,
+    simulateAkismetSpam: true,
+  });
+  assert.equal(akismetBlock.ok, false);
+  assert.equal(akismetBlock.blockedBy, 'akismet');
+
+  // 9. Cloudflare Turnstile challenge verification
+  const turnstilePolicy = { ...basePolicy, challengeProvider: 'turnstile' as const };
+  assert.equal(
+    evaluateAntiSpamSubmission(turnstilePolicy, cleanValues, quoteForm.fields, {
+      elapsedSeconds: 10,
+      recentSubmissionCount: 0,
+      challengeVerified: false,
+    }).blockedBy,
+    'challenge'
+  );
+  assert.equal(
+    evaluateAntiSpamSubmission(turnstilePolicy, cleanValues, quoteForm.fields, {
+      elapsedSeconds: 10,
+      recentSubmissionCount: 0,
+      challengeVerified: true,
+    }).ok,
+    true
+  );
+
+  // 10. hCaptcha challenge verification
+  const hcaptchaPolicy = { ...basePolicy, challengeProvider: 'hcaptcha' as const };
+  assert.equal(
+    evaluateAntiSpamSubmission(hcaptchaPolicy, cleanValues, quoteForm.fields, {
+      elapsedSeconds: 10,
+      recentSubmissionCount: 0,
+      challengeVerified: false,
+    }).blockedBy,
+    'challenge'
+  );
+  assert.equal(
+    evaluateAntiSpamSubmission(hcaptchaPolicy, cleanValues, quoteForm.fields, {
+      elapsedSeconds: 10,
+      recentSubmissionCount: 0,
+      challengeVerified: true,
+    }).ok,
+    true
+  );
+
+  // 11. Built-in Math Challenge verification
+  const mathPolicy = { ...basePolicy, challengeProvider: 'math' as const };
+  assert.equal(
+    evaluateAntiSpamSubmission(mathPolicy, cleanValues, quoteForm.fields, {
+      elapsedSeconds: 10,
+      recentSubmissionCount: 0,
+      mathInput: '9',
+      mathExpected: 11,
+    }).blockedBy,
+    'challenge'
+  );
+  assert.equal(
+    evaluateAntiSpamSubmission(mathPolicy, cleanValues, quoteForm.fields, {
+      elapsedSeconds: 10,
+      recentSubmissionCount: 0,
+      mathInput: '11',
+      mathExpected: 11,
+    }).ok,
+    true
+  );
 });
 
 test('Mailgun endpoint and SMTP port helpers handle US/EU regions and TLS/SSL/None encryption', () => {

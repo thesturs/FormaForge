@@ -1,6 +1,8 @@
+import { memo, useEffect } from 'react';
 import {
   ArrowLeftRight,
   BookOpen,
+  CloudUpload,
   Eye,
   FileCode2,
   Inbox,
@@ -14,6 +16,8 @@ import { APP_VERSION, WP_PLUGIN_VERSION, WP_TESTED_UP_TO } from '../utils/seedDa
 interface SidebarProps {
   activeView: ActiveWorkspaceView;
   onNavigate: (view: ActiveWorkspaceView) => void;
+  onPrefetchView?: (view: ActiveWorkspaceView) => void;
+  onPrefetchHelp?: () => void;
   formsCount: number;
   unreadEntriesCount: number;
   activeFormTitle?: string;
@@ -33,11 +37,14 @@ const NAV_ITEMS: Array<{
   { id: 'import', label: 'Import / Export', icon: ArrowLeftRight },
   { id: 'entries', label: 'Entries Ledger', icon: Inbox },
   { id: 'plugin', label: 'WP Plugin Bundle', icon: FileCode2 },
+  { id: 'drive', label: 'Drive & Updates', icon: CloudUpload },
 ];
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   activeView,
   onNavigate,
+  onPrefetchView,
+  onPrefetchHelp,
   formsCount,
   unreadEntriesCount,
   activeFormTitle,
@@ -49,6 +56,17 @@ export function Sidebar({
     onNavigate(view);
     onCloseMobile();
   };
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseMobile();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileOpen, onCloseMobile]);
 
   const navContent = (
     <div className="flex h-full flex-col bg-slate-900 text-slate-200">
@@ -100,6 +118,8 @@ export function Sidebar({
               key={item.id}
               type="button"
               onClick={() => handleSelect(item.id)}
+              onMouseEnter={() => onPrefetchView?.(item.id)}
+              onFocus={() => onPrefetchView?.(item.id)}
               aria-current={isActive ? 'page' : undefined}
               className={`flex min-h-[44px] w-full items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 ${
                 isActive
@@ -132,6 +152,8 @@ export function Sidebar({
             onOpenHelp();
             onCloseMobile();
           }}
+          onMouseEnter={() => onPrefetchHelp?.()}
+          onFocus={() => onPrefetchHelp?.()}
           className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
         >
           <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -170,4 +192,4 @@ export function Sidebar({
       )}
     </>
   );
-}
+});

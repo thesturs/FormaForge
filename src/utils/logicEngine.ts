@@ -1,12 +1,15 @@
 import type {
+  AntiSpamChallengeProvider,
   ConditionalLogic,
   ConditionalRule,
+  EffectiveAntiSpamPolicy,
   EffectiveRecaptchaPolicy,
   EntryCaptchaResult,
   EntryMailLog,
   EntryValue,
   FormField,
   FormValuesMap,
+  GlobalAntiSpamConfig,
   GlobalMailerConfig,
   GlobalRecaptchaConfig,
   MailSimOutcome,
@@ -670,6 +673,251 @@ export function evaluateRecaptchaSubmission(
       threshold: policy.scoreThreshold,
     },
   };
+}
+
+export const DISPOSABLE_EMAIL_DOMAINS = [
+  'mailinator.com',
+  'guerrillamail.com',
+  '10minutemail.com',
+  'tempmail.com',
+  'temp-mail.org',
+  'yopmail.com',
+  'trashmail.com',
+  'sharklasers.com',
+  'getnada.com',
+  'dispostable.com',
+];
+
+export function parseBlockedKeywords(raw: string): string[] {
+  return String(raw ?? '')
+    .split(/[,\n]+/)
+    .map((k) => k.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function resolveEffectiveAntiSpam(
+  form: WordPressForm,
+  globalConfig: GlobalAntiSpamConfig
+): EffectiveAntiSpamPolicy {
+  const override = form.settings.antiSpam;
+  const challengeMode = override?.challengeMode ?? 'inherit';
+  const challengeProvider: AntiSpamChallengeProvider =
+    challengeMode === 'inherit' ? globalConfig.challengeProvider : challengeMode;
+  const challengeSource: EffectiveAntiSpamPolicy['challengeSource'] =
+    challengeProvider === 'none'
+      ? 'none'
+      : challengeMode === 'inherit'
+        ? 'global'
+        : 'custom';
+
+  return {
+    honeypotEnabled: Boolean(form.settings.honeypotEnabled),
+    challengeProvider,
+    challengeSource,
+    turnstileMode: globalConfig.turnstileMode,
+    turnstileTheme: globalConfig.turnstileTheme,
+    hcaptchaTheme: globalConfig.hcaptchaTheme,
+    hcaptchaSize: globalConfig.hcaptchaSize,
+    timeTrapEnabled:
+      override?.timeTrapEnabled !== undefined
+        ? override.timeTrapEnabled
+        : globalConfig.timeTrapEnabled,
+    minSubmitSeconds: Math.max(
+      1,
+      Math.min(
+        30,
+        override?.minSubmitSeconds !== undefined
+          ? override.minSubmitSeconds
+          : globalConfig.minSubmitSeconds
+      )
+    ),
+    rateLimitEnabled:
+      override?.rateLimitEnabled !== undefined
+        ? override.rateLimitEnabled
+        : globalConfig.rateLimitEnabled,
+    rateLimitMax: Math.max(1, globalConfig.rateLimitMax),
+    rateLimitWindowMinutes: Math.max(1, globalConfig.rateLimitWindowMinutes),
+    keywordBlocklistEnabled:
+      override?.keywordBlocklistEnabled !== undefined
+        ? override.keywordBlocklistEnabled
+        : globalConfig.keywordBlocklistEnabled,
+    blockedKeywords: parseBlockedKeywords(globalConfig.blockedKeywords),
+    blockDisposableEmails:
+      override?.blockDisposableEmails !== undefined
+        ? override.blockDisposableEmails
+        : globalConfig.blockDisposableEmails,
+    maxLinksAllowed: Math.max(0, globalConfig.maxLinksAllowed),
+    akismetEnabled:
+      override?.akismetEnabled !== undefined
+        ? override.akismetEnabled
+        : globalConfig.akismetEnabled,
+  };
+}
+
+export function formatAntiSpamSummary(
+  policy: EffectiveAntiSpamPolicy,
+  recaptchaPolicy: EffectiveRecaptchaPolicy
+): string {
+  const parts: string[] = [];
+  if (policy.honeypotEnabled) parts.push('Honeypot');
+  if (policy.timeTrapEnabled) parts.push(`Time-Trap (${policy.minSubmitSeconds}s)`);
+  if (policy.rateLimitEnabled) {
+    parts.push(`Rate Limit (${policy.rateLimitMax}/${policy.rateLimitWindowMinutes}m)`);
+  }
+  if (policy.challengeProvider === 'turnstile') parts.push('Cloudflare Turnstile');
+  else if (policy.challengeProvider === 'hcaptcha') parts.push('hCaptcha');
+  else if (policy.challengeProvider === 'math') parts.push('Math Challenge');
+  if (recaptchaPolicy.enabled) {
+    parts.push(
+      recaptchaPolicy.version === 'v3'
+        ? `reCAPTCHA v3 (>= ${recaptchaPolicy.scoreThreshold.toFixed(1)})`
+        : recaptchaPolicy.version === 'v2_invisible'
+          ? 'reCAPTCHA v2 Invisible'
+          : 'reCAPTCHA v2'
+    );
+  }
+  if (policy.blockDisposableEmails) parts.push('Disposable Email Guard');
+  if (policy.keywordBlocklistEnabled && policy.blockedKeywords.length > 0) {
+    parts.push('Keyword Filter');
+  }
+  if (policy.akismetEnabled) parts.push('Akismet');
+  return parts.length > 0 ? parts.join(' · ') : 'No active anti-spam guards';
+}
+
+export interface AntiSpamRuntimeCheckState {
+  elapsedSeconds: number;
+  recentSubmissionCount: number;
+  honeypotValue?: string;
+  challengeVerified?: boolean;
+  mathInput?: string;
+  mathExpected?: number;
+  simulateAkismetSpam?: boolean;
+}
+
+export function evaluateAntiSpamSubmission(
+  policy: EffectiveAntiSpamPolicy,
+  values: FormValuesMap,
+  fields: FormField[],
+  state: AntiSpamRuntimeCheckState
+): {
+  ok: boolean;
+  blockedBy?:
+    | 'honeypot'
+    | 'time_trap'
+    | 'rate_limit'
+    | 'disposable_email'
+    | 'keyword_blocklist'
+    | 'link_limit'
+    | 'challenge'
+    | 'akismet';
+  error?: string;
+} {
+  if (policy.honeypotEnabled && state.honeypotValue && state.honeypotValue.trim() !== '') {
+    return {
+      ok: false,
+      blockedBy: 'honeypot',
+      error: 'Blocked by hidden honeypot trap (automated bot submission detected).',
+    };
+  }
+
+  if (policy.timeTrapEnabled && state.elapsedSeconds < policy.minSubmitSeconds) {
+    return {
+      ok: false,
+      blockedBy: 'time_trap',
+      error: `Blocked by Time-Trap: form submitted in ${state.elapsedSeconds.toFixed(1)}s (minimum ${policy.minSubmitSeconds}s required).`,
+    };
+  }
+
+  if (policy.rateLimitEnabled && state.recentSubmissionCount >= policy.rateLimitMax) {
+    return {
+      ok: false,
+      blockedBy: 'rate_limit',
+      error: `Rate limit reached: maximum ${policy.rateLimitMax} submissions per ${policy.rateLimitWindowMinutes} minutes.`,
+    };
+  }
+
+  if (policy.challengeProvider === 'turnstile' && !state.challengeVerified) {
+    return {
+      ok: false,
+      blockedBy: 'challenge',
+      error: 'Please complete the Cloudflare Turnstile verification before submitting.',
+    };
+  }
+
+  if (policy.challengeProvider === 'hcaptcha' && !state.challengeVerified) {
+    return {
+      ok: false,
+      blockedBy: 'challenge',
+      error: 'Please complete the hCaptcha verification before submitting.',
+    };
+  }
+
+  if (policy.challengeProvider === 'math') {
+    const parsed = parseInt(String(state.mathInput ?? '').trim(), 10);
+    if (!Number.isFinite(parsed) || parsed !== state.mathExpected) {
+      return {
+        ok: false,
+        blockedBy: 'challenge',
+        error: 'Incorrect math verification answer. Please solve the anti-spam question to continue.',
+      };
+    }
+  }
+
+  // Collect all submitted string values for content inspection
+  const fieldsById = new Map(fields.map((f) => [f.id, f]));
+  const combinedTexts: string[] = [];
+
+  for (const [fieldId, val] of Object.entries(values)) {
+    const field = fieldsById.get(fieldId);
+    const text = normalizeStringValue(val, field);
+    if (!text) continue;
+    combinedTexts.push(text);
+
+    if (policy.blockDisposableEmails && field?.type === 'email') {
+      const domain = text.trim().toLowerCase().split('@')[1] ?? '';
+      if (DISPOSABLE_EMAIL_DOMAINS.includes(domain)) {
+        return {
+          ok: false,
+          blockedBy: 'disposable_email',
+          error: `Disposable email addresses (@${domain}) are not permitted on this form.`,
+        };
+      }
+    }
+  }
+
+  const corpus = combinedTexts.join(' ').toLowerCase();
+
+  if (policy.keywordBlocklistEnabled && policy.blockedKeywords.length > 0) {
+    const hit = policy.blockedKeywords.find((kw) => corpus.includes(kw));
+    if (hit) {
+      return {
+        ok: false,
+        blockedBy: 'keyword_blocklist',
+        error: `Blocked by keyword filter: submission contains restricted term "${hit}".`,
+      };
+    }
+  }
+
+  if (policy.keywordBlocklistEnabled && policy.maxLinksAllowed >= 0) {
+    const links = corpus.match(/https?:\/\/[^\s]+/gi) ?? [];
+    if (links.length > policy.maxLinksAllowed) {
+      return {
+        ok: false,
+        blockedBy: 'link_limit',
+        error: `Blocked by link filter: submission contains ${links.length} links (maximum ${policy.maxLinksAllowed} allowed).`,
+      };
+    }
+  }
+
+  if (policy.akismetEnabled && state.simulateAkismetSpam) {
+    return {
+      ok: false,
+      blockedBy: 'akismet',
+      error: 'Blocked by Akismet spam analysis (submission flagged as spam).',
+    };
+  }
+
+  return { ok: true };
 }
 
 export function getMailgunEndpoint(region: MailgunRegion, domain: string): string {

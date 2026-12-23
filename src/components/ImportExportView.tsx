@@ -262,7 +262,7 @@ export function ImportExportView({
                 </div>
 
                 {/* Mapping Audit Table */}
-                <div className="max-h-64 overflow-y-auto rounded-lg border border-slate-200">
+                <div className="max-h-64 overflow-x-auto overflow-y-auto rounded-lg border border-slate-200">
                   <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
                     <thead className="bg-slate-50 text-slate-500">
                       <tr>
@@ -331,8 +331,8 @@ export function ImportExportView({
               Export portable JSON schemas for backup, staging-to-production deployment, or Git version control.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap shrink-0">
-            <div>
+          <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto sm:flex-nowrap">
+            <div className="w-full sm:w-auto">
               <label htmlFor="export-form-select" className="sr-only">
                 Select form to export
               </label>
@@ -340,7 +340,7 @@ export function ImportExportView({
                 id="export-form-select"
                 value={exportFormId}
                 onChange={(e) => setExportFormId(e.target.value)}
-                className="min-h-[40px] max-w-[260px] rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800"
+                className="min-h-[40px] w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 sm:w-auto sm:max-w-[260px]"
               >
                 <option value="all">All Forms ({forms.length})</option>
                 {forms.map((f) => (

@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Blocks,
   Check,
   CheckCircle2,
@@ -12,6 +13,8 @@ import {
   LayoutGrid,
   Mail,
   Monitor,
+  RefreshCw,
+  RotateCcw,
   Send,
   ShieldCheck,
   SlidersHorizontal,
@@ -20,6 +23,7 @@ import {
 } from 'lucide-react';
 import type {
   FormEntry,
+  FormThemePreset,
   PluginBundleConfig,
   WordPressForm,
 } from '../types/forms';
@@ -28,6 +32,14 @@ import {
   getMailgunEndpoint,
   isRepeaterRows,
 } from '../utils/logicEngine';
+import {
+  FORM_LABEL_STYLES,
+  FORM_THEME_PRESETS,
+  FORM_THEME_PRESET_LIST,
+  resolveFormTheme,
+  supportsFloatingLabel,
+} from '../utils/formThemes';
+import { normalizeDriveManifestUrl } from '../utils/googleDrivePublisher';
 
 type WpAdminScreen =
   | 'forms'
@@ -36,23 +48,25 @@ type WpAdminScreen =
   | 'import'
   | 'recaptcha'
   | 'mailer'
+  | 'updates'
   | 'block';
 
 const BLOCK_ACCENT_SWATCHES = [
   { name: 'FormaForge Blue', hex: '#2563eb' },
   { name: 'Slate Ink', hex: '#0f172a' },
   { name: 'Emerald', hex: '#059669' },
-  { name: 'Indigo', hex: '#7c3aed' },
+  { name: 'Indigo', hex: '#4f46e5' },
+  { name: 'Amber', hex: '#92400e' },
   { name: 'Crimson', hex: '#dc2626' },
-  { name: 'Amber', hex: '#d97706' },
+  { name: 'Sky', hex: '#38bdf8' },
 ];
 
 const BLOCK_SURFACE_SWATCHES = [
   { name: 'Pure White', hex: '#ffffff' },
   { name: 'Soft Slate', hex: '#f8fafc' },
+  { name: 'Warm Ivory', hex: '#fafaf9' },
   { name: 'Cool Gray', hex: '#f1f5f9' },
-  { name: 'Warm Cream', hex: '#fffbeb' },
-  { name: 'Mint Tint', hex: '#ecfdf5' },
+  { name: 'Midnight Slate', hex: '#0f172a' },
 ];
 
 interface WpAdminPreviewProps {
@@ -112,8 +126,8 @@ const WP_MENUS: Array<{
   },
   {
     id: 'recaptcha',
-    label: 'reCAPTCHA',
-    pageSlugSuffix: '-recaptcha',
+    label: 'Anti-Spam',
+    pageSlugSuffix: '-antispam',
     icon: ShieldCheck,
   },
   {
@@ -121,6 +135,12 @@ const WP_MENUS: Array<{
     label: 'Mail & SMTP',
     pageSlugSuffix: '-mailer',
     icon: Mail,
+  },
+  {
+    id: 'updates',
+    label: 'Updates',
+    pageSlugSuffix: '-updates',
+    icon: RefreshCw,
   },
   {
     id: 'block',
@@ -146,7 +166,7 @@ export function WpAdminPreview({
   );
   const [inspectorTab, setInspectorTab] = useState<'field' | 'settings'>('field');
   const [settingsSubTab, setSettingsSubTab] = useState<
-    'general' | 'recaptcha' | 'confirmations' | 'notifications' | 'webhooks'
+    'general' | 'theme' | 'recaptcha' | 'confirmations' | 'notifications' | 'webhooks'
   >('general');
   const [selectedEntryId, setSelectedEntryId] = useState<string>(
     entries[0]?.id ?? ''
@@ -157,17 +177,29 @@ export function WpAdminPreview({
     config.mailer.fromEmail || 'admin@example.com'
   );
   const [testEmailNotice, setTestEmailNotice] = useState<string | null>(null);
+  const [updateCheckNotice, setUpdateCheckNotice] = useState<string | null>(null);
+  const [previewManifestUrl, setPreviewManifestUrl] = useState<string>(
+    config.updater?.manifestUrl || ''
+  );
+  const [previewManifestNotice, setPreviewManifestNotice] = useState<string | null>(null);
+  const [previewManifestError, setPreviewManifestError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPreviewManifestUrl(config.updater?.manifestUrl || '');
+    setPreviewManifestNotice(null);
+    setPreviewManifestError(null);
+  }, [config.updater?.manifestUrl]);
 
   // Interactive Gutenberg Block API v3 Preview State
   const [blockFormId, setBlockFormId] = useState<string>(forms[0]?.id ?? '');
   const [blockShowTitle, setBlockShowTitle] = useState<boolean>(true);
   const [blockShowDescription, setBlockShowDescription] = useState<boolean>(true);
   const [blockAjax, setBlockAjax] = useState<boolean>(true);
-  const [blockTheme, setBlockTheme] = useState<'default' | 'card' | 'minimal'>('default');
-  const [blockAccent, setBlockAccent] = useState<string>('#2563eb');
-  const [blockSurface, setBlockSurface] = useState<string>('#ffffff');
-  const [blockRadius, setBlockRadius] = useState<number>(8);
-  const [blockPadding, setBlockPadding] = useState<number>(24);
+  const [blockTheme, setBlockTheme] = useState<'inherit' | FormThemePreset>('inherit');
+  const [blockAccent, setBlockAccent] = useState<string>('');
+  const [blockSurface, setBlockSurface] = useState<string>('');
+  const [blockRadius, setBlockRadius] = useState<number | null>(null);
+  const [blockPadding, setBlockPadding] = useState<number | null>(null);
   const [blockAlign, setBlockAlign] = useState<'default' | 'wide' | 'full'>('default');
   const [blockViewport, setBlockViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [blockCopied, setBlockCopied] = useState<boolean>(false);
@@ -177,6 +209,52 @@ export function WpAdminPreview({
 
   const blockForm =
     forms.find((f) => f.id === blockFormId) ?? forms[0] ?? null;
+
+  const activeFormResolvedTheme = useMemo(
+    () =>
+      activeForm
+        ? resolveFormTheme(activeForm.settings.theme, activeForm.settings.labelPlacement)
+        : resolveFormTheme(undefined),
+    [activeForm]
+  );
+
+  const inheritedBlockTheme = useMemo(
+    () =>
+      blockForm
+        ? resolveFormTheme(blockForm.settings.theme, blockForm.settings.labelPlacement)
+        : resolveFormTheme(undefined),
+    [blockForm]
+  );
+
+  const resolvedBlockTheme = useMemo(() => {
+    const baseCfg = blockForm?.settings.theme;
+    const effectivePreset: FormThemePreset =
+      blockTheme === 'inherit' ? baseCfg?.preset ?? 'classic' : blockTheme;
+    return resolveFormTheme(
+      {
+        ...(baseCfg ?? { preset: 'classic' }),
+        preset: effectivePreset,
+        accentColor:
+          blockAccent || (blockTheme === 'inherit' ? baseCfg?.accentColor : undefined),
+        surfaceColor:
+          blockSurface || (blockTheme === 'inherit' ? baseCfg?.surfaceColor : undefined),
+        borderRadius:
+          blockRadius !== null
+            ? blockRadius
+            : blockTheme === 'inherit'
+              ? baseCfg?.borderRadius
+              : undefined,
+      },
+      blockForm?.settings.labelPlacement
+    );
+  }, [blockForm, blockTheme, blockAccent, blockSurface, blockRadius]);
+
+  const effectiveBlockPadding =
+    blockPadding !== null
+      ? blockPadding
+      : resolvedBlockTheme.preset === 'minimal'
+        ? 16
+        : 24;
 
   const activeField =
     activeForm?.fields.find((f) => f.id === selectedFieldId) ??
@@ -228,11 +306,11 @@ export function WpAdminPreview({
     if (!blockShowTitle) attrs.showTitle = false;
     if (!blockShowDescription) attrs.showDescription = false;
     if (!blockAjax) attrs.ajaxSubmit = false;
-    if (blockTheme !== 'default') attrs.themeStyle = blockTheme;
-    if (blockAccent !== '#2563eb') attrs.accentColor = blockAccent;
-    if (blockSurface !== '#ffffff') attrs.surfaceColor = blockSurface;
-    if (blockRadius !== 8) attrs.borderRadius = blockRadius;
-    if (blockPadding !== 24) attrs.containerPadding = blockPadding;
+    if (blockTheme !== 'inherit') attrs.themeStyle = blockTheme;
+    if (blockAccent) attrs.accentColor = blockAccent;
+    if (blockSurface) attrs.surfaceColor = blockSurface;
+    if (blockRadius !== null) attrs.borderRadius = blockRadius;
+    if (blockPadding !== null) attrs.containerPadding = blockPadding;
     if (blockAlign !== 'default') attrs.align = blockAlign;
     const json = Object.keys(attrs).length > 0 ? ` ${JSON.stringify(attrs)}` : '';
     return `<!-- wp:${safeSlug}/form${json} /-->`;
@@ -261,11 +339,11 @@ export function WpAdminPreview({
   };
 
   const resetBlockStyles = () => {
-    setBlockTheme('default');
-    setBlockAccent('#2563eb');
-    setBlockSurface('#ffffff');
-    setBlockRadius(8);
-    setBlockPadding(24);
+    setBlockTheme('inherit');
+    setBlockAccent('');
+    setBlockSurface('');
+    setBlockRadius(null);
+    setBlockPadding(null);
     setBlockAlign('default');
   };
 
@@ -294,6 +372,35 @@ export function WpAdminPreview({
           : 'WordPress wp_mail()';
     setTestEmailNotice(
       `Preview check: ${config.pluginName} inside wp-admin dispatches a live test message to ${target} via ${via} using POST /wp-json/${safeSlug}/v1/settings/mailer/test.`
+    );
+  };
+
+  const handleApplyPreviewManifestUrl = (rawValue: string) => {
+    const res = normalizeDriveManifestUrl(rawValue);
+    if (!res.ok) {
+      setPreviewManifestError(res.error);
+      setPreviewManifestNotice(null);
+      return;
+    }
+    setPreviewManifestError(null);
+    setPreviewManifestUrl(res.url);
+    if (res.converted) {
+      setPreviewManifestNotice(
+        'Converted Google Drive share link to direct download URL.'
+      );
+    } else if (!res.url) {
+      setPreviewManifestNotice(null);
+    }
+  };
+
+  const handleSimulatedUpdateCheck = () => {
+    const effectiveManifest = previewManifestUrl.trim();
+    const hasManifest = Boolean(effectiveManifest) && !previewManifestError;
+    const version = config.updater?.lastPublishedVersion || config.pluginVersion;
+    setUpdateCheckNotice(
+      hasManifest
+        ? `Preview check: POST /wp-json/${safeSlug}/v1/updater/check clears the 6-hour site transient, fetches your Google Drive manifest, validates HTTPS + SHA-256, and reports latest release v${version} to WordPress Plugins.`
+        : `No valid Google Drive manifest URL is configured yet. Publish from Studio's Drive & Updates tab or paste a Google Drive share link above.`
     );
   };
 
@@ -708,6 +815,7 @@ export function WpAdminPreview({
                         {(
                           [
                             ['general', 'General'],
+                            ['theme', 'Theme'],
                             ['recaptcha', 'reCAPTCHA'],
                             ['confirmations', 'Confirmations'],
                             ['notifications', 'Notifications'],
@@ -748,6 +856,39 @@ export function WpAdminPreview({
                             {activeForm.settings.limitEntries
                               ? activeForm.settings.maxEntries
                               : 'Unlimited'}
+                          </p>
+                        </div>
+                      )}
+
+                      {settingsSubTab === 'theme' && (
+                        <div className="space-y-2 text-[11px] text-[#1d2327]">
+                          <p>
+                            <strong>Theme Preset:</strong>{' '}
+                            {FORM_THEME_PRESETS[activeFormResolvedTheme.preset].name}
+                          </p>
+                          <p>
+                            <strong>Field Label Style:</strong>{' '}
+                            {FORM_LABEL_STYLES.find((l) => l.id === activeFormResolvedTheme.labelStyle)?.name ?? activeFormResolvedTheme.labelStyle}
+                          </p>
+                          <div className="flex items-center gap-3">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span
+                                className="inline-block h-3.5 w-3.5 rounded-full border border-slate-300"
+                                style={{ backgroundColor: activeFormResolvedTheme.accentColor }}
+                              />
+                              <code className="font-mono">{activeFormResolvedTheme.accentColor}</code>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5">
+                              <span
+                                className="inline-block h-3.5 w-3.5 rounded-full border border-slate-300"
+                                style={{ backgroundColor: activeFormResolvedTheme.surfaceColor }}
+                              />
+                              <code className="font-mono">{activeFormResolvedTheme.surfaceColor}</code>
+                            </span>
+                          </div>
+                          <p>
+                            <strong>Inputs &amp; Button:</strong>{' '}
+                            {activeFormResolvedTheme.inputStyle} · {activeFormResolvedTheme.buttonStyle} · {activeFormResolvedTheme.borderRadius}px radius
                           </p>
                         </div>
                       )}
@@ -1025,56 +1166,117 @@ export function WpAdminPreview({
             </div>
           )}
 
-          {/* SCREEN 5: RECAPTCHA SETTINGS */}
+          {/* SCREEN 5: ANTI-SPAM & RECAPTCHA SETTINGS */}
           {screen === 'recaptcha' && (
-            <div className="rounded border border-[#c3c4c7] bg-white p-4 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dcdcde] pb-3">
-                <div>
-                  <h3 className="font-display text-sm font-semibold text-[#1d2327]">
-                    Google reCAPTCHA Global Settings (wp-admin)
-                  </h3>
-                  <p className="text-xs text-[#50575e]">
-                    Managed via{' '}
-                    <code className="font-mono">
-                      POST /wp-json/{safeSlug}/v1/settings/recaptcha
-                    </code>{' '}
-                    with automatic <code className="font-mono">wp-config.php</code> constant override support.
-                  </p>
+            <div className="space-y-4">
+              <div className="rounded border border-[#c3c4c7] bg-white p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dcdcde] pb-3">
+                  <div>
+                    <h3 className="font-display text-sm font-semibold text-[#1d2327]">
+                      Anti-Spam &amp; Challenge Protection (wp-admin)
+                    </h3>
+                    <p className="text-xs text-[#50575e]">
+                      Managed via{' '}
+                      <code className="font-mono">
+                        POST /wp-json/{safeSlug}/v1/settings/antispam
+                      </code>{' '}
+                      with HMAC-signed time-trap/math tokens and hashed-IP transients.
+                    </p>
+                  </div>
+                  <span className="font-mono text-xs font-semibold text-emerald-700">
+                    Challenge:{' '}
+                    {config.antiSpam.challengeProvider === 'turnstile'
+                      ? 'Cloudflare Turnstile'
+                      : config.antiSpam.challengeProvider === 'hcaptcha'
+                        ? 'hCaptcha'
+                        : config.antiSpam.challengeProvider === 'math'
+                          ? 'Built-in Math'
+                          : 'Zero-Friction Guards'}
+                  </span>
                 </div>
-                <span className="font-mono text-xs font-semibold text-[#2271b1]">
-                  {config.recaptcha.enabled ? 'Protection Active' : 'Protection Disabled'}
-                </span>
+
+                <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+                  <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
+                    <dt className="text-[#50575e]">Honeypot &amp; Time-Trap</dt>
+                    <dd className="mt-1 font-semibold text-[#1d2327] tabular-nums">
+                      Honeypot: {config.enableHoneypot ? 'On' : 'Off'} · Time-Trap:{' '}
+                      {config.antiSpam.timeTrapEnabled
+                        ? `${config.antiSpam.minSubmitSeconds}s min`
+                        : 'Off'}
+                    </dd>
+                  </div>
+                  <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
+                    <dt className="text-[#50575e]">Per-IP Rate Limiting</dt>
+                    <dd className="mt-1 font-semibold text-[#1d2327] tabular-nums">
+                      {config.antiSpam.rateLimitEnabled
+                        ? `${config.antiSpam.rateLimitMax} submits / ${config.antiSpam.rateLimitWindowMinutes} min`
+                        : 'Disabled'}
+                    </dd>
+                  </div>
+                  <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
+                    <dt className="text-[#50575e]">Content &amp; Email Filters</dt>
+                    <dd className="mt-1 font-semibold text-[#1d2327]">
+                      Disposable Block: {config.antiSpam.blockDisposableEmails ? 'On' : 'Off'} ·
+                      Keywords: {config.antiSpam.keywordBlocklistEnabled ? 'On' : 'Off'} ·
+                      Akismet: {config.antiSpam.akismetEnabled ? 'On' : 'Off'}
+                    </dd>
+                  </div>
+                </dl>
               </div>
 
-              <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
-                <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
-                  <dt className="text-[#50575e]">Default Version</dt>
-                  <dd className="mt-1 font-semibold text-[#1d2327]">
-                    {config.recaptcha.version}
-                  </dd>
+              <div className="rounded border border-[#c3c4c7] bg-white p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#dcdcde] pb-3">
+                  <div>
+                    <h3 className="font-display text-sm font-semibold text-[#1d2327]">
+                      Google reCAPTCHA Global Settings (Optional)
+                    </h3>
+                    <p className="text-xs text-[#50575e]">
+                      Managed via{' '}
+                      <code className="font-mono">
+                        POST /wp-json/{safeSlug}/v1/settings/recaptcha
+                      </code>{' '}
+                      with automatic <code className="font-mono">wp-config.php</code> constant override support.
+                    </p>
+                  </div>
+                  <span
+                    className={`font-mono text-xs font-semibold ${
+                      config.recaptcha.enabled ? 'text-[#2271b1]' : 'text-[#50575e]'
+                    }`}
+                  >
+                    {config.recaptcha.enabled ? 'Protection Active' : 'Disabled by Default'}
+                  </span>
                 </div>
-                <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
-                  <dt className="text-[#50575e]">v3 Score Threshold</dt>
-                  <dd className="mt-1 font-semibold text-[#1d2327] tabular-nums">
-                    {config.recaptcha.scoreThreshold.toFixed(1)}
-                  </dd>
-                </div>
-                <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
-                  <dt className="text-[#50575e]">Theme / Size / Badge</dt>
-                  <dd className="mt-1 font-semibold text-[#1d2327]">
-                    {config.recaptcha.theme} · {config.recaptcha.size} ·{' '}
-                    {config.recaptcha.badgePosition}
-                  </dd>
-                </div>
-                <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3 sm:col-span-2 lg:col-span-3">
-                  <dt className="text-[#50575e]">Credential Storage Policy</dt>
-                  <dd className="mt-1 font-medium text-[#1d2327]">
-                    {config.recaptcha.credentialMode === 'wp_config'
-                      ? 'Locked to wp-config.php constants (Site & Secret key inputs read-only in wp-admin).'
-                      : 'Editable directly in wp-admin; secret key is masked on read and never returned to the browser.'}
-                  </dd>
-                </div>
-              </dl>
+
+                <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+                  <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
+                    <dt className="text-[#50575e]">Default Version</dt>
+                    <dd className="mt-1 font-semibold text-[#1d2327]">
+                      {config.recaptcha.version}
+                    </dd>
+                  </div>
+                  <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
+                    <dt className="text-[#50575e]">v3 Score Threshold</dt>
+                    <dd className="mt-1 font-semibold text-[#1d2327] tabular-nums">
+                      {config.recaptcha.scoreThreshold.toFixed(1)}
+                    </dd>
+                  </div>
+                  <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
+                    <dt className="text-[#50575e]">Theme / Size / Badge</dt>
+                    <dd className="mt-1 font-semibold text-[#1d2327]">
+                      {config.recaptcha.theme} · {config.recaptcha.size} ·{' '}
+                      {config.recaptcha.badgePosition}
+                    </dd>
+                  </div>
+                  <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3 sm:col-span-2 lg:col-span-3">
+                    <dt className="text-[#50575e]">Credential Storage Policy</dt>
+                    <dd className="mt-1 font-medium text-[#1d2327]">
+                      {config.recaptcha.credentialMode === 'wp_config'
+                        ? 'Locked to wp-config.php constants (Site & Secret key inputs read-only in wp-admin).'
+                        : 'Editable directly in wp-admin; secret key is masked on read and never returned to the browser.'}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
             </div>
           )}
 
@@ -1303,12 +1505,12 @@ export function WpAdminPreview({
                 {/* Left/Center Live ServerSideRender Canvas */}
                 <div className="xl:col-span-8 flex flex-col gap-3">
                   <div className="rounded border border-[#c3c4c7] bg-[#e2e4e7]/60 p-4 sm:p-5">
-                    <div className="mb-3 flex items-center justify-between text-[11px] text-[#50575e]">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#50575e]">
                       <span className="font-medium text-[#1d2327]">
                         Post Editor Canvas &mdash; Live ServerSideRender Preview
                       </span>
                       <span className="font-mono tabular-nums">
-                        align:{blockAlign} · theme:{blockTheme} · {blockRadius}px / {blockPadding}px
+                        align:{blockAlign} · theme:{blockTheme === 'inherit' ? `inherit (${resolvedBlockTheme.preset})` : blockTheme} · labels:{resolvedBlockTheme.labelStyle} · {resolvedBlockTheme.borderRadius}px / {effectiveBlockPadding}px
                       </span>
                     </div>
 
@@ -1332,32 +1534,48 @@ export function WpAdminPreview({
                       ) : (
                         <div
                           className={`transition-all ${
-                            blockTheme === 'card'
-                              ? 'border border-slate-200 shadow-md'
-                              : blockTheme === 'minimal'
-                                ? 'border-0 shadow-none'
-                                : 'border border-slate-200'
+                            resolvedBlockTheme.preset === 'card'
+                              ? 'shadow-md'
+                              : resolvedBlockTheme.preset === 'bold'
+                                ? 'shadow-[0_4px_0_0_rgba(15,23,42,0.9)]'
+                                : 'shadow-none'
                           }`}
                           style={{
-                            backgroundColor:
-                              blockTheme === 'minimal' ? 'transparent' : blockSurface,
-                            borderRadius: `${blockRadius}px`,
-                            padding: `${blockPadding}px`,
+                            backgroundColor: resolvedBlockTheme.surfaceColor,
+                            color: resolvedBlockTheme.textColor,
+                            borderColor:
+                              resolvedBlockTheme.preset === 'minimal'
+                                ? 'transparent'
+                                : resolvedBlockTheme.borderColor,
+                            borderStyle: 'solid',
+                            borderWidth: resolvedBlockTheme.preset === 'bold' ? '2px' : '1px',
+                            borderRadius: `${resolvedBlockTheme.borderRadius}px`,
+                            padding: `${effectiveBlockPadding}px`,
                           }}
                         >
                           <div className="pointer-events-none select-none space-y-3.5" aria-hidden="true">
                             {blockShowTitle && (
-                              <h4 className="font-display text-lg font-bold tracking-tight text-slate-900">
+                              <h4
+                                className={`text-lg font-bold tracking-tight ${
+                                  resolvedBlockTheme.preset === 'editorial'
+                                    ? 'font-serif'
+                                    : 'font-display'
+                                }`}
+                                style={{ color: resolvedBlockTheme.textColor }}
+                              >
                                 {blockForm.title}
                               </h4>
                             )}
                             {blockShowDescription && blockForm.description && (
-                              <p className="text-xs leading-relaxed text-slate-600">
+                              <p
+                                className="text-xs leading-relaxed"
+                                style={{ color: resolvedBlockTheme.mutedColor }}
+                              >
                                 {blockForm.description}
                               </p>
                             )}
 
-                            <div className="grid grid-cols-12 gap-3 pt-1">
+                            <div className="grid grid-cols-12 gap-3.5 pt-1">
                               {blockForm.fields
                                 .filter((f) => f.type !== 'hidden' && f.type !== 'page_break')
                                 .slice(0, 8)
@@ -1368,19 +1586,30 @@ export function WpAdminPreview({
                                       : field.width === 'third'
                                         ? 'col-span-12 sm:col-span-4'
                                         : 'col-span-12 sm:col-span-6';
-                                  const inputClass =
-                                    blockTheme === 'minimal'
-                                      ? 'w-full border-0 border-b border-slate-300 bg-transparent px-1 py-1.5 text-xs text-slate-500'
-                                      : 'w-full border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-500';
                                   const fieldRadius =
-                                    blockTheme === 'minimal'
+                                    resolvedBlockTheme.inputStyle === 'underline'
                                       ? '0px'
-                                      : `${Math.min(blockRadius, 12)}px`;
+                                      : `${Math.min(resolvedBlockTheme.borderRadius, 12)}px`;
+                                  const isFloatingField =
+                                    (resolvedBlockTheme.labelStyle === 'floating_inside' ||
+                                      resolvedBlockTheme.labelStyle === 'floating_notch') &&
+                                    supportsFloatingLabel(field.type);
 
                                   if (field.type === 'section') {
                                     return (
-                                      <div key={field.id} className="col-span-12 border-b border-slate-200 pt-2 pb-1">
-                                        <p className="text-xs font-semibold text-slate-900">{field.label}</p>
+                                      <div
+                                        key={field.id}
+                                        className="col-span-12 border-b pt-2 pb-1"
+                                        style={{ borderColor: resolvedBlockTheme.borderColor }}
+                                      >
+                                        <p
+                                          className={`text-xs font-semibold ${
+                                            resolvedBlockTheme.preset === 'editorial' ? 'font-serif' : ''
+                                          }`}
+                                          style={{ color: resolvedBlockTheme.textColor }}
+                                        >
+                                          {field.label}
+                                        </p>
                                       </div>
                                     );
                                   }
@@ -1395,23 +1624,38 @@ export function WpAdminPreview({
                                           ];
                                     return (
                                       <div key={field.id} className="col-span-12 space-y-1.5">
-                                        <span className="block text-xs font-medium text-slate-800">
+                                        <span
+                                          className="block text-xs font-medium"
+                                          style={{ color: resolvedBlockTheme.textColor }}
+                                        >
                                           {field.label}
-                                          {field.required && <span className="ml-0.5 text-red-600">*</span>}
+                                          {field.required && <span className="ml-0.5 text-red-500">*</span>}
                                         </span>
                                         <div
-                                          className="border border-slate-200 bg-slate-50/80 p-2.5"
-                                          style={{ borderRadius: fieldRadius }}
+                                          className="border p-2.5"
+                                          style={{
+                                            borderRadius: fieldRadius,
+                                            borderColor: resolvedBlockTheme.borderColor,
+                                            backgroundColor: resolvedBlockTheme.inputFilledBg,
+                                          }}
                                         >
                                           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                                             {cols.slice(0, 3).map((sub) => (
                                               <div key={sub.id}>
-                                                <span className="block text-[10px] font-medium text-slate-600">
+                                                <span
+                                                  className="block text-[10px] font-medium"
+                                                  style={{ color: resolvedBlockTheme.mutedColor }}
+                                                >
                                                   {sub.label}
                                                 </span>
                                                 <div
-                                                  className="mt-0.5 h-7 border border-slate-300 bg-white px-2 flex items-center text-[11px] text-slate-400"
-                                                  style={{ borderRadius: fieldRadius }}
+                                                  className="mt-0.5 h-7 border px-2 flex items-center text-[11px]"
+                                                  style={{
+                                                    borderRadius: fieldRadius,
+                                                    borderColor: resolvedBlockTheme.inputBorder,
+                                                    backgroundColor: resolvedBlockTheme.inputBg,
+                                                    color: resolvedBlockTheme.mutedColor,
+                                                  }}
                                                 >
                                                   {sub.placeholder || sub.label}
                                                 </div>
@@ -1422,8 +1666,8 @@ export function WpAdminPreview({
                                             <span
                                               className="inline-block border border-dashed px-2.5 py-1 text-[11px] font-medium"
                                               style={{
-                                                borderColor: blockAccent,
-                                                color: blockAccent,
+                                                borderColor: resolvedBlockTheme.accentColor,
+                                                color: resolvedBlockTheme.accentColor,
                                                 borderRadius: fieldRadius,
                                               }}
                                             >
@@ -1439,13 +1683,22 @@ export function WpAdminPreview({
                                     return (
                                       <div
                                         key={field.id}
-                                        className="col-span-12 flex items-center justify-between border border-slate-200 bg-slate-50 px-3 py-2"
-                                        style={{ borderRadius: fieldRadius }}
+                                        className="col-span-12 flex items-center justify-between border px-3 py-2"
+                                        style={{
+                                          borderRadius: fieldRadius,
+                                          borderColor: resolvedBlockTheme.borderColor,
+                                          backgroundColor: resolvedBlockTheme.inputFilledBg,
+                                        }}
                                       >
-                                        <span className="text-xs font-medium text-slate-700">{field.label}</span>
+                                        <span
+                                          className="text-xs font-medium"
+                                          style={{ color: resolvedBlockTheme.textColor }}
+                                        >
+                                          {field.label}
+                                        </span>
                                         <span
                                           className="font-mono text-sm font-bold tabular-nums"
-                                          style={{ color: blockAccent }}
+                                          style={{ color: resolvedBlockTheme.accentColor }}
                                         >
                                           $0.00
                                         </span>
@@ -1457,10 +1710,15 @@ export function WpAdminPreview({
                                     return (
                                       <div
                                         key={field.id}
-                                        className="col-span-12 flex items-center gap-2 border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-[11px] text-slate-600"
-                                        style={{ borderRadius: fieldRadius }}
+                                        className="col-span-12 flex items-center gap-2 border border-dashed px-3 py-2 text-[11px]"
+                                        style={{
+                                          borderRadius: fieldRadius,
+                                          borderColor: resolvedBlockTheme.borderColor,
+                                          backgroundColor: resolvedBlockTheme.inputFilledBg,
+                                          color: resolvedBlockTheme.mutedColor,
+                                        }}
                                       >
-                                        <ShieldCheck className="h-4 w-4 text-slate-500 shrink-0" />
+                                        <ShieldCheck className="h-4 w-4 shrink-0" />
                                         <span>
                                           Google reCAPTCHA widget renders live on the front end (editor preview placeholder).
                                         </span>
@@ -1468,37 +1726,138 @@ export function WpAdminPreview({
                                     );
                                   }
 
+                                  if (isFloatingField && resolvedBlockTheme.labelStyle === 'floating_inside') {
+                                    return (
+                                      <div key={field.id} className={spanClass}>
+                                        <div
+                                          className="relative border-b-2 px-2.5 pt-4 pb-1.5"
+                                          style={{
+                                            backgroundColor: resolvedBlockTheme.inputFilledBg,
+                                            borderBottomColor: resolvedBlockTheme.inputBorder,
+                                            borderTopLeftRadius: fieldRadius,
+                                            borderTopRightRadius: fieldRadius,
+                                          }}
+                                        >
+                                          <span
+                                            className="absolute top-1 left-2.5 text-[10px] font-semibold"
+                                            style={{ color: resolvedBlockTheme.accentColor }}
+                                          >
+                                            {field.label}
+                                            {field.required && ' *'}
+                                          </span>
+                                          <div
+                                            className={`text-xs ${field.type === 'textarea' ? 'h-9' : ''}`}
+                                            style={{ color: resolvedBlockTheme.mutedColor }}
+                                          >
+                                            {field.placeholder || `Enter ${field.label.toLowerCase()}...`}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    );
+                                  }
+
+                                  if (isFloatingField && resolvedBlockTheme.labelStyle === 'floating_notch') {
+                                    return (
+                                      <div key={field.id} className={`${spanClass} pt-1`}>
+                                        <div
+                                          className="relative border px-2.5 py-2"
+                                          style={{
+                                            backgroundColor: resolvedBlockTheme.inputBg,
+                                            borderColor: resolvedBlockTheme.inputBorder,
+                                            borderRadius: fieldRadius,
+                                          }}
+                                        >
+                                          <span
+                                            className="absolute -top-2 left-2 px-1 text-[10px] font-semibold leading-none"
+                                            style={{
+                                              backgroundColor: resolvedBlockTheme.notchBg,
+                                              color: resolvedBlockTheme.accentColor,
+                                            }}
+                                          >
+                                            {field.label}
+                                            {field.required && ' *'}
+                                          </span>
+                                          <div
+                                            className={`text-xs ${field.type === 'textarea' ? 'h-10' : ''}`}
+                                            style={{ color: resolvedBlockTheme.mutedColor }}
+                                          >
+                                            {field.placeholder || `Enter ${field.label.toLowerCase()}...`}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    );
+                                  }
+
+                                  const inputStyleObj =
+                                    resolvedBlockTheme.inputStyle === 'underline'
+                                      ? {
+                                          borderTopWidth: 0,
+                                          borderLeftWidth: 0,
+                                          borderRightWidth: 0,
+                                          borderBottomWidth: '1.5px',
+                                          borderStyle: 'solid' as const,
+                                          borderColor: resolvedBlockTheme.inputBorder,
+                                          backgroundColor: 'transparent',
+                                          borderRadius: '0px',
+                                          color: resolvedBlockTheme.mutedColor,
+                                        }
+                                      : resolvedBlockTheme.inputStyle === 'filled'
+                                        ? {
+                                            borderTopWidth: 0,
+                                            borderLeftWidth: 0,
+                                            borderRightWidth: 0,
+                                            borderBottomWidth: '2px',
+                                            borderStyle: 'solid' as const,
+                                            borderColor: resolvedBlockTheme.inputBorder,
+                                            backgroundColor: resolvedBlockTheme.inputFilledBg,
+                                            borderTopLeftRadius: fieldRadius,
+                                            borderTopRightRadius: fieldRadius,
+                                            color: resolvedBlockTheme.mutedColor,
+                                          }
+                                        : {
+                                            borderWidth: resolvedBlockTheme.preset === 'bold' ? '2px' : '1px',
+                                            borderStyle: 'solid' as const,
+                                            borderColor: resolvedBlockTheme.inputBorder,
+                                            backgroundColor: resolvedBlockTheme.inputBg,
+                                            borderRadius: fieldRadius,
+                                            color: resolvedBlockTheme.mutedColor,
+                                          };
+
                                   return (
                                     <div key={field.id} className={spanClass}>
-                                      <span className="mb-1 block text-xs font-medium text-slate-800">
+                                      <span
+                                        className="mb-1 block text-xs font-medium"
+                                        style={{ color: resolvedBlockTheme.textColor }}
+                                      >
                                         {field.label}
-                                        {field.required && <span className="ml-0.5 text-red-600">*</span>}
+                                        {field.required && <span className="ml-0.5 text-red-500">*</span>}
                                       </span>
                                       {field.type === 'textarea' ? (
-                                        <div
-                                          className={`${inputClass} h-14`}
-                                          style={{ borderRadius: fieldRadius }}
-                                        >
+                                        <div className="w-full px-2.5 py-1.5 text-xs h-14" style={inputStyleObj}>
                                           {field.placeholder || 'Enter details...'}
                                         </div>
                                       ) : field.type === 'radio' || field.type === 'checkbox' ? (
-                                        <div className="space-y-1 text-xs text-slate-700">
+                                        <div
+                                          className="space-y-1 text-xs"
+                                          style={{ color: resolvedBlockTheme.textColor }}
+                                        >
                                           {(field.choices ?? [{ label: 'Option 1', value: 'opt1' }]).slice(0, 3).map((ch, idx) => (
                                             <div key={`${field.id}-${ch.value}-${idx}`} className="flex items-center gap-1.5">
                                               <span
-                                                className={`inline-block h-3.5 w-3.5 border border-slate-400 bg-white ${
+                                                className={`inline-block h-3.5 w-3.5 border ${
                                                   field.type === 'radio' ? 'rounded-full' : 'rounded-xs'
                                                 }`}
+                                                style={{
+                                                  borderColor: resolvedBlockTheme.inputBorder,
+                                                  backgroundColor: resolvedBlockTheme.inputBg,
+                                                }}
                                               />
                                               <span>{ch.label}</span>
                                             </div>
                                           ))}
                                         </div>
                                       ) : (
-                                        <div
-                                          className={inputClass}
-                                          style={{ borderRadius: fieldRadius }}
-                                        >
+                                        <div className="w-full px-2.5 py-1.5 text-xs" style={inputStyleObj}>
                                           {field.placeholder ||
                                             (field.type === 'select'
                                               ? field.choices?.[0]?.label || 'Select an option...'
@@ -1511,22 +1870,40 @@ export function WpAdminPreview({
                             </div>
 
                             {blockForm.fields.length > 8 && (
-                              <p className="text-[11px] text-slate-500 tabular-nums">
+                              <p
+                                className="text-[11px] tabular-nums"
+                                style={{ color: resolvedBlockTheme.mutedColor }}
+                              >
                                 + {blockForm.fields.length - 8} more fields rendered on front end
                               </p>
                             )}
 
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                               <span
-                                className="inline-flex items-center px-4 py-2 text-xs font-semibold text-white"
+                                className={`inline-flex items-center justify-center px-4 py-2 text-xs font-semibold ${
+                                  resolvedBlockTheme.buttonStyle === 'full' ? 'w-full' : ''
+                                }`}
                                 style={{
-                                  backgroundColor: blockAccent,
-                                  borderRadius: `${Math.min(blockRadius, 12)}px`,
+                                  backgroundColor:
+                                    resolvedBlockTheme.buttonStyle === 'outline'
+                                      ? 'transparent'
+                                      : resolvedBlockTheme.accentColor,
+                                  color:
+                                    resolvedBlockTheme.buttonStyle === 'outline'
+                                      ? resolvedBlockTheme.accentColor
+                                      : resolvedBlockTheme.accentTextColor,
+                                  borderWidth: '2px',
+                                  borderStyle: 'solid',
+                                  borderColor: resolvedBlockTheme.accentColor,
+                                  borderRadius: `${Math.min(resolvedBlockTheme.borderRadius, 12)}px`,
                                 }}
                               >
                                 {blockForm.settings.submitButtonText || 'Submit Form'}
                               </span>
-                              <span className="font-mono text-[10px] text-slate-400">
+                              <span
+                                className="font-mono text-[10px]"
+                                style={{ color: resolvedBlockTheme.mutedColor }}
+                              >
                                 {blockAjax ? 'AJAX REST Submit' : 'Standard POST'}
                               </span>
                             </div>
@@ -1647,11 +2024,11 @@ export function WpAdminPreview({
                     </div>
                   </div>
 
-                  {/* Panel 2: Appearance & Layout */}
+                  {/* Panel 2: Theme & Appearance Override */}
                   <div className="p-3.5 space-y-3.5">
                     <div className="flex items-center justify-between">
                       <p className="text-[11px] font-semibold uppercase tracking-wide text-[#50575e]">
-                        Appearance &amp; Layout
+                        Theme &amp; Appearance
                       </p>
                       <button
                         type="button"
@@ -1673,19 +2050,31 @@ export function WpAdminPreview({
                         id="wp-block-theme-select"
                         value={blockTheme}
                         onChange={(e) =>
-                          setBlockTheme(e.target.value as 'default' | 'card' | 'minimal')
+                          setBlockTheme(e.target.value as 'inherit' | FormThemePreset)
                         }
                         className="mt-1 min-h-[36px] w-full rounded border border-[#8c8f94] bg-white px-2.5 py-1 text-xs text-[#1d2327]"
                       >
-                        <option value="default">Default</option>
-                        <option value="card">Card Surface</option>
-                        <option value="minimal">Minimal Borderless</option>
+                        <option value="inherit">Inherit Form Theme</option>
+                        {FORM_THEME_PRESET_LIST.map((preset) => (
+                          <option key={preset.id} value={preset.id}>
+                            {preset.name}
+                          </option>
+                        ))}
                       </select>
+                      {blockTheme === 'inherit' && (
+                        <p className="mt-1 text-[11px] text-[#50575e]">
+                          Inheriting: <strong>{FORM_THEME_PRESETS[inheritedBlockTheme.preset].name}</strong> ·{' '}
+                          {FORM_LABEL_STYLES.find((l) => l.id === inheritedBlockTheme.labelStyle)?.name}
+                        </p>
+                      )}
                     </div>
 
                     <div>
                       <span className="block text-xs font-medium text-[#1d2327]">
-                        Accent Color <span className="font-mono text-[11px] text-[#50575e]">{blockAccent}</span>
+                        Accent Color{' '}
+                        <span className="font-mono text-[11px] text-[#50575e]">
+                          {blockAccent || `inherit (${resolvedBlockTheme.accentColor})`}
+                        </span>
                       </span>
                       <div className="mt-1.5 flex flex-wrap gap-2">
                         {BLOCK_ACCENT_SWATCHES.map((swatch) => (
@@ -1694,10 +2083,10 @@ export function WpAdminPreview({
                             type="button"
                             onClick={() => setBlockAccent(swatch.hex)}
                             aria-label={`Set accent color to ${swatch.name}`}
-                            aria-pressed={blockAccent === swatch.hex}
+                            aria-pressed={resolvedBlockTheme.accentColor === swatch.hex}
                             title={swatch.name}
                             className={`h-7 w-7 rounded-full border transition-transform ${
-                              blockAccent === swatch.hex
+                              resolvedBlockTheme.accentColor === swatch.hex
                                 ? 'scale-110 ring-2 ring-[#2271b1] ring-offset-2 border-white'
                                 : 'border-slate-300 hover:scale-105'
                             }`}
@@ -1709,7 +2098,10 @@ export function WpAdminPreview({
 
                     <div>
                       <span className="block text-xs font-medium text-[#1d2327]">
-                        Surface Background <span className="font-mono text-[11px] text-[#50575e]">{blockSurface}</span>
+                        Surface Background{' '}
+                        <span className="font-mono text-[11px] text-[#50575e]">
+                          {blockSurface || `inherit (${resolvedBlockTheme.surfaceColor})`}
+                        </span>
                       </span>
                       <div className="mt-1.5 flex flex-wrap gap-2">
                         {BLOCK_SURFACE_SWATCHES.map((swatch) => (
@@ -1718,10 +2110,10 @@ export function WpAdminPreview({
                             type="button"
                             onClick={() => setBlockSurface(swatch.hex)}
                             aria-label={`Set surface background to ${swatch.name}`}
-                            aria-pressed={blockSurface === swatch.hex}
+                            aria-pressed={resolvedBlockTheme.surfaceColor === swatch.hex}
                             title={swatch.name}
                             className={`h-7 w-7 rounded-full border transition-transform ${
-                              blockSurface === swatch.hex
+                              resolvedBlockTheme.surfaceColor === swatch.hex
                                 ? 'scale-110 ring-2 ring-[#2271b1] ring-offset-2 border-slate-400'
                                 : 'border-slate-300 hover:scale-105'
                             }`}
@@ -1737,7 +2129,7 @@ export function WpAdminPreview({
                           Corner Radius
                         </label>
                         <span className="font-mono text-[11px] text-[#50575e] tabular-nums">
-                          {blockRadius}px
+                          {resolvedBlockTheme.borderRadius}px{blockRadius === null ? ' (form)' : ''}
                         </span>
                       </div>
                       <input
@@ -1746,7 +2138,7 @@ export function WpAdminPreview({
                         min={0}
                         max={24}
                         step={2}
-                        value={blockRadius}
+                        value={resolvedBlockTheme.borderRadius}
                         onChange={(e) => setBlockRadius(Number(e.target.value))}
                         className="mt-1 w-full accent-[#2271b1]"
                       />
@@ -1758,7 +2150,7 @@ export function WpAdminPreview({
                           Container Padding
                         </label>
                         <span className="font-mono text-[11px] text-[#50575e] tabular-nums">
-                          {blockPadding}px
+                          {effectiveBlockPadding}px{blockPadding === null ? ' (form)' : ''}
                         </span>
                       </div>
                       <input
@@ -1767,13 +2159,193 @@ export function WpAdminPreview({
                         min={0}
                         max={48}
                         step={4}
-                        value={blockPadding}
+                        value={effectiveBlockPadding}
                         onChange={(e) => setBlockPadding(Number(e.target.value))}
                         className="mt-1 w-full accent-[#2271b1]"
                       />
                     </div>
                   </div>
                 </aside>
+              </div>
+            </div>
+          )}
+          {/* SCREEN 7: GOOGLE DRIVE UPDATES & AUTO-UPDATER */}
+          {screen === 'updates' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-base font-semibold text-[#1d2327]">
+                    {config.pluginName} &mdash; Updates &amp; Google Drive Feed
+                  </h3>
+                  <p className="text-xs text-[#50575e]">
+                    Native WordPress {config.testedUpTo} updater powered by{' '}
+                    <code className="font-mono">class-ff-updater.php</code> and{' '}
+                    <code className="font-mono">POST /wp-json/{safeSlug}/v1/updater/check</code>.
+                  </p>
+                </div>
+                <span className="font-mono text-[11px] text-[#1d2327] tabular-nums">
+                  Installed v{config.pluginVersion}
+                </span>
+              </div>
+
+              <div className="rounded border border-[#c3c4c7] bg-white p-4 space-y-3.5 text-xs">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
+                    <span className="block text-[11px] font-medium text-[#50575e]">
+                      Automatic Update Checks
+                    </span>
+                    <span className="mt-1 block font-semibold text-[#1d2327]">
+                      {config.updater?.enabled !== false ? 'Enabled (6-hour cache)' : 'Disabled'}
+                    </span>
+                  </div>
+                  <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
+                    <span className="block text-[11px] font-medium text-[#50575e]">
+                      SHA-256 Integrity Check
+                    </span>
+                    <span className="mt-1 block font-semibold text-[#1d2327]">
+                      {config.updater?.verifySha256 !== false
+                        ? 'Required before install'
+                        : 'Optional'}
+                    </span>
+                  </div>
+                  <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
+                    <span className="block text-[11px] font-medium text-[#50575e]">
+                      Plugins Page Auto-Updates
+                    </span>
+                    <span className="mt-1 block font-semibold text-[#007017]">
+                      Supported (no_update hook)
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="wp-preview-manifest-url"
+                      className="block font-semibold text-[#1d2327]"
+                    >
+                      Google Drive Update Manifest URL (HTTPS)
+                    </label>
+                    {config.updater?.manifestUrl &&
+                      previewManifestUrl !== config.updater.manifestUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPreviewManifestUrl(config.updater?.manifestUrl || '');
+                            setPreviewManifestError(null);
+                            setPreviewManifestNotice(
+                              'Restored bundled manifest URL from this plugin release.'
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2271b1] hover:underline whitespace-nowrap"
+                        >
+                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                          <span>Restore Bundled URL</span>
+                        </button>
+                      )}
+                  </div>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <input
+                      id="wp-preview-manifest-url"
+                      type="url"
+                      value={previewManifestUrl}
+                      onChange={(e) => {
+                        setPreviewManifestUrl(e.target.value);
+                        setPreviewManifestError(null);
+                        setPreviewManifestNotice(null);
+                      }}
+                      onPaste={(e) => {
+                        const pasted = e.clipboardData.getData('text');
+                        if (pasted) {
+                          e.preventDefault();
+                          handleApplyPreviewManifestUrl(pasted);
+                        }
+                      }}
+                      onBlur={() => handleApplyPreviewManifestUrl(previewManifestUrl)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleApplyPreviewManifestUrl(previewManifestUrl);
+                        }
+                      }}
+                      aria-invalid={Boolean(previewManifestError)}
+                      placeholder="https://drive.google.com/file/d/.../view?usp=sharing"
+                      className={`min-h-[36px] flex-1 rounded border px-3 py-1.5 font-mono text-[11px] ${
+                        previewManifestError
+                          ? 'border-[#d63638] bg-[#fcf0f1] text-[#8a2424]'
+                          : 'border-[#8c8f94] bg-white text-[#1d2327]'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleApplyPreviewManifestUrl(previewManifestUrl)}
+                      className="min-h-[36px] shrink-0 rounded border border-[#2271b1] bg-[#f6f7f7] px-3 py-1.5 text-xs font-medium text-[#2271b1] hover:bg-[#f0f6fc] whitespace-nowrap"
+                    >
+                      Validate Link
+                    </button>
+                  </div>
+                  {previewManifestNotice && (
+                    <p
+                      role="status"
+                      className="flex items-center gap-1.5 text-[11px] text-[#007017]"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{previewManifestNotice}</span>
+                    </p>
+                  )}
+                  {previewManifestError && (
+                    <p
+                      role="alert"
+                      className="flex items-start gap-1.5 text-[11px] text-[#d63638]"
+                    >
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{previewManifestError}</span>
+                    </p>
+                  )}
+                  <p className="text-[11px] text-[#50575e]">
+                    Paste any standard Google Drive share link to auto-convert it to a direct download HTTPS feed, or lock it per server via{' '}
+                    <code className="font-mono">
+                      define(&apos;{safeSlug.replace(/-/g, '_').toUpperCase()}_UPDATE_MANIFEST_URL&apos;, &apos;...&apos;);
+                    </code>{' '}
+                    in <code className="font-mono">wp-config.php</code>.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleSimulatedUpdateCheck}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded bg-[#2271b1] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#135e96]"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Check for Updates Now</span>
+                  </button>
+                  <span className="text-[11px] text-[#50575e]">
+                    Also available as a &ldquo;Check for updates&rdquo; link on Plugins &rarr; Installed Plugins.
+                  </span>
+                </div>
+
+                {updateCheckNotice && (
+                  <div
+                    role="status"
+                    className="rounded border border-[#72aee6] bg-[#f0f6fc] px-3 py-2 text-xs text-[#1d2327]"
+                  >
+                    {updateCheckNotice}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded border border-[#c3c4c7] bg-white p-4 text-xs text-[#50575e] space-y-1.5">
+                <p className="font-semibold text-[#1d2327]">
+                  How WordPress Auto-Updates Work
+                </p>
+                <p>
+                  1. Open <strong>Plugins &rarr; Installed Plugins</strong> in WordPress and click{' '}
+                  <strong>Enable auto-updates</strong> next to {config.pluginName}.
+                </p>
+                <p>
+                  2. When you publish a higher version from Studio&apos;s <strong>Drive &amp; Updates</strong> tab, WordPress detects the new manifest version, verifies the ZIP&apos;s SHA-256 digest before extracting, normalizes the plugin folder name, and updates in place.
+                </p>
               </div>
             </div>
           )}
@@ -1817,10 +2389,10 @@ export function WpParityMatrix({ config }: WpParityMatrixProps) {
       wpEndpoint: 'formaforge-frontend.js + data-ff-schema',
     },
     {
-      capability: 'Form Settings, Confirmations, Notifications & Webhooks',
-      studioSurface: 'General, Per-Form reCAPTCHA, Confirmations, Email Templates, Webhooks',
-      wpAdminMenu: 'Form Builder -> Form Settings',
-      wpEndpoint: `PUT /${safeSlug}/v1/forms/{id} + wp_safe_remote_post()`,
+      capability: 'Form Settings, Themes, Floating Labels & Webhooks',
+      studioSurface: '6 Preset Themes, Floating Inside/Border-Notch labels, reCAPTCHA, Confirmations, Notifications & Webhooks',
+      wpAdminMenu: 'Form Builder -> Form Settings -> Theme',
+      wpEndpoint: `PUT /${safeSlug}/v1/forms/{id} + class-ff-renderer.php`,
     },
     {
       capability: 'Entries Ledger, Moderation & CSV Export',
@@ -1835,16 +2407,28 @@ export function WpParityMatrix({ config }: WpParityMatrixProps) {
       wpEndpoint: `POST /${safeSlug}/v1/import + GET /${safeSlug}/v1/export`,
     },
     {
-      capability: 'Global reCAPTCHA, Mailgun & Custom SMTP',
-      studioSurface: 'reCAPTCHA v2/v3, US/EU Mailgun, TLS/SSL SMTP, Fallback & Test Email',
-      wpAdminMenu: 'reCAPTCHA & Mail/SMTP menus',
-      wpEndpoint: `/${safeSlug}/v1/settings/{recaptcha,mailer} + /mail-logs`,
+      capability: 'Anti-Spam Suite, CAPTCHA & Mailgun/SMTP',
+      studioSurface: 'Turnstile, hCaptcha, Math Challenge, Honeypot, Time-Trap, Rate Limit, Disposable/Keyword Filter, Akismet, optional reCAPTCHA v2/v3, US/EU Mailgun & SMTP',
+      wpAdminMenu: 'Anti-Spam & Mail/SMTP menus',
+      wpEndpoint: `/${safeSlug}/v1/settings/{antispam,recaptcha,mailer} + class-ff-antispam.php`,
     },
     {
       capability: 'Gutenberg Form Block (Block API v3)',
-      studioSurface: 'Live ServerSideRender preview, 3 theme presets, color/spacing controls & markup copy',
+      studioSurface: 'Live ServerSideRender preview, Inherit Form Theme + 6 presets, floating labels & markup copy',
       wpAdminMenu: `Block Editor (${safeSlug}/form)`,
       wpEndpoint: 'blocks/form-block/{block.json,editor.asset.php,editor.js,editor.css,render.php}',
+    },
+    {
+      capability: 'Performance, Caching & Deferred Assets',
+      studioSurface: 'Lazy route chunks, hover prefetch, debounced persistence, paginated Entries ledger & on-demand ZIP/source',
+      wpAdminMenu: 'Automatic (zero-config WP runtime)',
+      wpEndpoint: 'class-ff-cache.php (wp_cache_*), composite SQL indexes, deferred minified JS/CSS & preconnect hints',
+    },
+    {
+      capability: 'Google Drive Releases & Native Auto-Updater',
+      studioSurface: 'Google Sign-In, native Drive Folder Picker, Auto-Managed manifest & auto-enable, Initialize Link modal, collapsible Manual Override & share-link auto-conversion',
+      wpAdminMenu: `Updates (page=${safeSlug}-updates) + Plugins Auto-Updates`,
+      wpEndpoint: `class-ff-updater.php (Update URI, no_update, strict Drive URL normalizer, SHA-256) + /${safeSlug}/v1/updater/check`,
     },
   ];
 
