@@ -1,7 +1,7 @@
 import type { FormEntry, PluginBundleConfig, WordPressForm } from '../types/forms';
 
-export const APP_VERSION = '1.13.3';
-export const WP_PLUGIN_VERSION = '1.13.3';
+export const APP_VERSION = '1.13.6';
+export const WP_PLUGIN_VERSION = '1.13.5';
 export const WP_TESTED_UP_TO = '6.8';
 export const WP_REQUIRES_PHP = '8.0';
 
@@ -69,16 +69,21 @@ export const DEFAULT_PLUGIN_CONFIG: PluginBundleConfig = {
   },
   updater: {
     enabled: true,
+    source: 'google_drive',
+    fallbackToSecondary: true,
     driveFolderId: '',
     driveFolderName: '',
     manifestFileId: '',
     manifestUrl: '',
     manualManifestOverride: false,
     latestZipFileId: '',
+    githubRepo: '',
+    githubAssetName: '',
+    githubIncludePrereleases: false,
     keepVersionedArchives: true,
     verifySha256: true,
     releaseNotes:
-      'Fixes a WordPress Block Editor ServerSideRender error ("Invalid attribute: bcConditionId is not a valid property of Object") when third-party block plugins inject client-only attributes by filtering unregistered attributes on /wp/v2/block-renderer/formaforge/form before REST validation.',
+      'Adds GitHub Releases as a native WordPress plugin update source alongside Google Drive—supporting public and private repositories, SHA-256 verification, pre-release opt-in, and automatic source folder normalization.',
   },
 };
 

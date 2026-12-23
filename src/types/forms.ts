@@ -402,14 +402,23 @@ export interface ImportResult {
   error?: string;
 }
 
+export type PluginUpdateSource = 'google_drive' | 'github';
+
 export interface PluginUpdaterConfig {
   enabled: boolean;
+  source: PluginUpdateSource;
+  fallbackToSecondary: boolean;
   driveFolderId: string;
   driveFolderName: string;
   manifestFileId: string;
   manifestUrl: string;
   manualManifestOverride?: boolean;
   latestZipFileId: string;
+  githubRepo: string;
+  githubAssetName: string;
+  githubIncludePrereleases: boolean;
+  githubLastReleaseUrl?: string;
+  githubLastReleaseTag?: string;
   keepVersionedArchives: boolean;
   verifySha256: boolean;
   releaseNotes: string;

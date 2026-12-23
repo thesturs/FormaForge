@@ -67,7 +67,7 @@ const VIEW_TITLES: Record<ActiveWorkspaceView, string> = {
   import: 'Import / Export',
   entries: 'Entries Ledger',
   plugin: 'WP Plugin Bundle',
-  drive: 'Drive & Updates',
+  drive: 'Releases & Updates',
 };
 
 function WorkspaceViewSkeleton() {

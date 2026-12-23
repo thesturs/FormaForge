@@ -54,10 +54,23 @@ export function generateWordPressPluginFiles(
   const mail = config.mailer;
   const upd = config.updater || {
     enabled: true,
+    source: 'google_drive',
+    fallbackToSecondary: true,
     manifestUrl: '',
+    githubRepo: '',
+    githubAssetName: '',
+    githubIncludePrereleases: false,
     verifySha256: true,
     keepVersionedArchives: true,
   };
+  const updateSource = upd.source === 'github' ? 'github' : 'google_drive';
+  const safeGithubRepo = (upd.githubRepo || '').trim();
+  const updateUri =
+    updateSource === 'github'
+      ? safeGithubRepo
+        ? `https://github.com/${safeGithubRepo}`
+        : `https://github.com/${slug}-updates`
+      : `https://drive.google.com/${slug}-updates`;
 
   const files: GeneratedPluginFile[] = [];
 
@@ -65,13 +78,13 @@ export function generateWordPressPluginFiles(
   files.push({
     path: `${slug}/${slug}.php`,
     language: 'php',
-    description: 'Main WordPress plugin header (with Update URI), hooks, activation lifecycle, and module loader (Anti-Spam Suite, optional Google reCAPTCHA v2/v3, Mailgun & SMTP mailer, native Google Drive auto-updater).',
+    description: 'Main WordPress plugin header (with Update URI), hooks, activation lifecycle, and module loader (Anti-Spam Suite, optional Google reCAPTCHA v2/v3, Mailgun & SMTP mailer, native Google Drive & GitHub Releases auto-updater).',
     content: `<?php
 /**
  * Plugin Name:       ${config.pluginName}
  * Plugin URI:        https://formaforge.dev
- * Update URI:        https://drive.google.com/${slug}-updates
- * Description:       Complete WordPress form builder with multi-page forms, conditional logic, live calculations, privacy-first Anti-Spam Suite (Turnstile, hCaptcha, Math Challenge, Time-Trap, Rate Limiting, Disposable Email & Keyword Filters, Akismet, optional reCAPTCHA v2/v3), Mailgun & SMTP delivery, entries ledger, webhooks, native Google Drive auto-updates, and seamless Gravity Forms, WPForms & Forminator importers.
+ * Update URI:        ${updateUri}
+ * Description:       Complete WordPress form builder with multi-page forms, conditional logic, live calculations, privacy-first Anti-Spam Suite (Turnstile, hCaptcha, Math Challenge, Time-Trap, Rate Limiting, Disposable Email & Keyword Filters, Akismet, optional reCAPTCHA v2/v3), Mailgun & SMTP delivery, entries ledger, webhooks, native Google Drive & GitHub Releases auto-updates, and seamless Gravity Forms, WPForms & Forminator importers.
  * Version:           ${config.pluginVersion}
  * Requires at least: 6.4
  * Tested up to:      ${config.testedUpTo}
@@ -118,7 +131,7 @@ add_action( 'plugins_loaded', function () {
 \t}
 ${
   config.enableGutenbergBlock
-    ? `\tadd_action( 'init', function() {\n\t\tregister_block_type( ${constPrefix}_PLUGIN_DIR . 'blocks/form-block' );\n\t} );\n\tadd_filter(\n\t\t'rest_pre_dispatch',\n\t\tfunction ( $result, $server, $request ) {\n\t\t\tif ( ! ( $request instanceof WP_REST_Request ) ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\tif ( '/wp/v2/block-renderer/${slug}/form' !== untrailingslashit( (string) $request->get_route() ) ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\t$attrs = $request->get_param( 'attributes' );\n\t\t\tif ( ! is_array( $attrs ) || empty( $attrs ) ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\t$block_type = WP_Block_Type_Registry::get_instance()->get_registered( '${slug}/form' );\n\t\t\tif ( ! $block_type ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\t$allowed = $block_type->get_attributes();\n\t\t\tif ( ! is_array( $allowed ) ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\t$filtered = array_intersect_key( $attrs, $allowed );\n\t\t\tif ( count( $filtered ) !== count( $attrs ) ) {\n\t\t\t\t$request->set_param( 'attributes', $filtered );\n\t\t\t}\n\t\t\treturn $result;\n\t\t},\n\t\t10,\n\t\t3\n\t);`
+    ? `\tadd_action( 'init', function() {\n\t\tregister_block_type( ${constPrefix}_PLUGIN_DIR . 'blocks/form-block' );\n\t}, 10 );\n\tadd_filter(\n\t\t'rest_pre_dispatch',\n\t\tfunction ( $result, $server, $request ) {\n\t\t\tif ( ! ( $request instanceof WP_REST_Request ) ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\tif ( '/wp/v2/block-renderer/${slug}/form' !== untrailingslashit( (string) $request->get_route() ) ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\t$attrs = $request->get_param( 'attributes' );\n\t\t\tif ( ! is_array( $attrs ) || empty( $attrs ) ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\t$block_type = WP_Block_Type_Registry::get_instance()->get_registered( '${slug}/form' );\n\t\t\tif ( ! $block_type ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\t$allowed = $block_type->get_attributes();\n\t\t\tif ( ! is_array( $allowed ) ) {\n\t\t\t\treturn $result;\n\t\t\t}\n\t\t\t$filtered = array();\n\t\t\tforeach ( $attrs as $key => $val ) {\n\t\t\t\tif ( ! array_key_exists( $key, $allowed ) ) {\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\t\t\t\t$schema = is_array( $allowed[ $key ] ) ? $allowed[ $key ] : array();\n\t\t\t\t$type   = $schema['type'] ?? '';\n\t\t\t\tif ( null === $val ) {\n\t\t\t\t\tif ( array_key_exists( 'default', $schema ) ) {\n\t\t\t\t\t\t$filtered[ $key ] = $schema['default'];\n\t\t\t\t\t}\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\t\t\t\tif ( 'number' === $type || 'integer' === $type ) {\n\t\t\t\t\t$filtered[ $key ] = is_numeric( $val ) ? (int) $val : ( $schema['default'] ?? 0 );\n\t\t\t\t} elseif ( 'boolean' === $type ) {\n\t\t\t\t\t$filtered[ $key ] = rest_sanitize_boolean( $val );\n\t\t\t\t} elseif ( 'string' === $type ) {\n\t\t\t\t\t$filtered[ $key ] = is_scalar( $val ) ? (string) $val : ( $schema['default'] ?? '' );\n\t\t\t\t} else {\n\t\t\t\t\t$filtered[ $key ] = $val;\n\t\t\t\t}\n\t\t\t}\n\t\t\t$request->set_param( 'attributes', $filtered );\n\t\t\treturn $result;\n\t\t},\n\t\t10,\n\t\t3\n\t);`
     : ''
 }
 } );
@@ -346,9 +359,15 @@ class FF_Activator {
 \t\t\tadd_option(
 \t\t\t\t'${prefix}_updater_settings',
 \t\t\t\tarray(
-\t\t\t\t\t'enabled'       => ${upd.enabled ? 'true' : 'false'},
-\t\t\t\t\t'manifest_url'  => '${phpSingleQuoteEscape(upd.manifestUrl || '')}',
-\t\t\t\t\t'verify_sha256' => ${upd.verifySha256 ? 'true' : 'false'},
+\t\t\t\t\t'enabled'                    => ${upd.enabled ? 'true' : 'false'},
+\t\t\t\t\t'source'                     => '${updateSource}',
+\t\t\t\t\t'fallback_to_secondary'      => ${upd.fallbackToSecondary !== false ? 'true' : 'false'},
+\t\t\t\t\t'manifest_url'               => '${phpSingleQuoteEscape(upd.manifestUrl || '')}',
+\t\t\t\t\t'github_repo'                => '${phpSingleQuoteEscape(safeGithubRepo)}',
+\t\t\t\t\t'github_asset_name'          => '${phpSingleQuoteEscape(upd.githubAssetName || '')}',
+\t\t\t\t\t'github_include_prereleases' => ${upd.githubIncludePrereleases ? 'true' : 'false'},
+\t\t\t\t\t'github_token'               => '',
+\t\t\t\t\t'verify_sha256'              => ${upd.verifySha256 ? 'true' : 'false'},
 \t\t\t\t)
 \t\t\t);
 \t\t}
@@ -1557,10 +1576,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class FF_Renderer {
 \tprivate static $preconnect_origins = array();
+\tprivate static $instance_seq       = 0;
+\tprivate static $localized          = false;
 
 \tpublic static function init(): void {
 \t\tadd_shortcode( '${prefix}', array( __CLASS__, 'render_shortcode' ) );
-\t\tadd_action( 'init', array( __CLASS__, 'register_assets' ) );
+\t\tadd_action( 'init', array( __CLASS__, 'register_assets' ), 5 );
 \t\tadd_filter( 'wp_resource_hints', array( __CLASS__, 'filter_resource_hints' ), 10, 2 );
 \t}
 
@@ -1814,18 +1835,25 @@ class FF_Renderer {
 
 \t\twp_enqueue_style( '${slug}-frontend' );
 \t\twp_enqueue_script( '${slug}-frontend' );
-\t\twp_localize_script(
-\t\t\t'${slug}-frontend',
-\t\t\t'FormaForgeRuntime',
-\t\t\tarray(
-\t\t\t\t'ajaxUrl'         => admin_url( 'admin-ajax.php' ),
-\t\t\t\t'restUrl'         => esc_url_raw( rest_url( '${slug}/v1/submit' ) ),
-\t\t\t\t'nonce'           => wp_create_nonce( '${prefix}_submit' ),
-\t\t\t\t'recaptchaKey'    => $site_key,
-\t\t\t\t'recaptchaPolicy' => $policy,
-\t\t\t\t'challengeProvider' => $antispam['challenge_provider'],
-\t\t\t)
-\t\t);
+\t\tif ( ! self::$localized ) {
+\t\t\tself::$localized = true;
+\t\t\twp_localize_script(
+\t\t\t\t'${slug}-frontend',
+\t\t\t\t'FormaForgeRuntime',
+\t\t\t\tarray(
+\t\t\t\t\t'ajaxUrl'           => admin_url( 'admin-ajax.php' ),
+\t\t\t\t\t'restUrl'           => esc_url_raw( rest_url( '${slug}/v1/submit' ) ),
+\t\t\t\t\t'nonce'             => wp_create_nonce( '${prefix}_submit' ),
+\t\t\t\t\t'recaptchaKey'      => $site_key,
+\t\t\t\t\t'recaptchaPolicy'   => $policy,
+\t\t\t\t\t'challengeProvider' => $antispam['challenge_provider'],
+\t\t\t\t)
+\t\t\t);
+\t\t}
+
+\t\tself::$instance_seq++;
+\t\t$instance_num = self::$instance_seq;
+\t\t$dom_prefix   = 'ff_' . $form_id . '_' . $instance_num . '_';
 
 \t\t$fields = (array) ( $schema['fields'] ?? array() );
 \t\t$pages  = array( array( 'fields' => array(), 'next' => 'Next Step', 'prev' => 'Previous' ) );
@@ -1845,7 +1873,7 @@ class FF_Renderer {
 
 \t\tob_start();
 \t\t?>
-\t\t<form class="<?php echo esc_attr( $form_classes ); ?>" style="<?php echo esc_attr( $theme['css_vars'] ); ?>" data-form-id="<?php echo esc_attr( (string) $form_id ); ?>" data-ajax="<?php echo esc_attr( $atts['ajax'] ); ?>" data-ff-schema="<?php echo esc_attr( (string) $client_schema ); ?>" data-recaptcha-version="<?php echo esc_attr( ! empty( $policy['enabled'] ) ? $policy['version'] : 'none' ); ?>" data-recaptcha-action="<?php echo esc_attr( $policy['action'] ); ?>" method="post" novalidate>
+\t\t<form class="<?php echo esc_attr( $form_classes ); ?>" style="<?php echo esc_attr( $theme['css_vars'] ); ?>" data-form-id="<?php echo esc_attr( (string) $form_id ); ?>" data-ff-instance="<?php echo esc_attr( (string) $instance_num ); ?>" data-ajax="<?php echo esc_attr( $atts['ajax'] ); ?>" data-ff-schema="<?php echo esc_attr( (string) $client_schema ); ?>" data-recaptcha-version="<?php echo esc_attr( ! empty( $policy['enabled'] ) ? $policy['version'] : 'none' ); ?>" data-recaptcha-action="<?php echo esc_attr( $policy['action'] ); ?>" method="post" novalidate>
 \t\t\t<?php wp_nonce_field( '${prefix}_submit', '_ff_nonce' ); ?>
 \t\t\t<input type="hidden" name="form_id" value="<?php echo esc_attr( (string) $form_id ); ?>" />
 \t\t\t<input type="hidden" name="_ff_ts" value="<?php echo esc_attr( $ts_token['ts'] ); ?>" />
@@ -1921,7 +1949,7 @@ ${
 \t\t\t\t?>
 \t\t\t\t<div class="ff-field ff-width-<?php echo esc_attr( $width ); ?>" data-field-id="<?php echo $fid; ?>">
 \t\t\t\t\t<?php if ( 'consent' === $type ) : ?>
-\t\t\t\t\t\t<label class="ff-choice-item"><input id="ff_<?php echo $fid; ?>" type="checkbox" name="fields[<?php echo $fid; ?>]" value="true" <?php echo $req; ?> /><span><?php echo esc_html( $field['consentText'] ?? $label ); ?></span></label>
+\t\t\t\t\t\t<label class="ff-choice-item"><input id="<?php echo esc_attr( $dom_prefix . $fid ); ?>" type="checkbox" name="fields[<?php echo $fid; ?>]" value="true" <?php echo $req; ?> /><span><?php echo esc_html( $field['consentText'] ?? $label ); ?></span></label>
 \t\t\t\t\t<?php elseif ( 'radio' === $type || 'checkbox' === $type ) : ?>
 \t\t\t\t\t\t<span class="ff-field-legend"><?php echo $label; ?><?php echo ! empty( $field['required'] ) ? ' <span aria-hidden="true">*</span>' : ''; ?></span>
 \t\t\t\t\t\t<div class="ff-choice-list">
@@ -1960,11 +1988,12 @@ ${
 \t\t\t\t\t\t\t\t\t\t$stype = sanitize_key( $sf['type'] ?? 'text' );
 \t\t\t\t\t\t\t\t\t\t$sreq  = ! empty( $sf['required'] ) ? 'required aria-required="true"' : '';
 \t\t\t\t\t\t\t\t\t\t$sph   = esc_attr( $sf['placeholder'] ?? '' );
+\t\t\t\t\t\t\t\t\t\t$sdom  = esc_attr( $dom_prefix . $fid . '_' . $row_i . '_' . $sid );
 \t\t\t\t\t\t\t\t\t?>
 \t\t\t\t\t\t\t\t\t\t<div class="ff-repeater-sub">
-\t\t\t\t\t\t\t\t\t\t\t<label for="ff_<?php echo $fid; ?>_<?php echo $row_i; ?>_<?php echo $sid; ?>"><?php echo $slbl; ?><?php echo ! empty( $sf['required'] ) ? ' *' : ''; ?></label>
+\t\t\t\t\t\t\t\t\t\t\t<label for="<?php echo $sdom; ?>"><?php echo $slbl; ?><?php echo ! empty( $sf['required'] ) ? ' *' : ''; ?></label>
 \t\t\t\t\t\t\t\t\t\t\t<?php if ( 'select' === $stype ) : ?>
-\t\t\t\t\t\t\t\t\t\t\t\t<select id="ff_<?php echo $fid; ?>_<?php echo $row_i; ?>_<?php echo $sid; ?>" name="fields[<?php echo $fid; ?>][<?php echo $row_i; ?>][<?php echo $sid; ?>]" data-sub-id="<?php echo $sid; ?>" <?php echo $sreq; ?>>
+\t\t\t\t\t\t\t\t\t\t\t\t<select id="<?php echo $sdom; ?>" name="fields[<?php echo $fid; ?>][<?php echo $row_i; ?>][<?php echo $sid; ?>]" data-sub-id="<?php echo $sid; ?>" <?php echo $sreq; ?>>
 \t\t\t\t\t\t\t\t\t\t\t\t\t<option value=""><?php esc_html_e( 'Select...', '${slug}' ); ?></option>
 \t\t\t\t\t\t\t\t\t\t\t\t\t<?php foreach ( (array) ( $sf['choices'] ?? array() ) as $opt ) : ?>
 \t\t\t\t\t\t\t\t\t\t\t\t\t\t<option value="<?php echo esc_attr( (string) $opt ); ?>"><?php echo esc_html( (string) $opt ); ?></option>
@@ -1973,7 +2002,7 @@ ${
 \t\t\t\t\t\t\t\t\t\t\t<?php else :
 \t\t\t\t\t\t\t\t\t\t\t\t$sub_html = 'email' === $stype ? 'email' : ( 'phone' === $stype ? 'tel' : ( 'number' === $stype ? 'number' : ( 'date' === $stype ? 'date' : 'text' ) ) );
 \t\t\t\t\t\t\t\t\t\t\t?>
-\t\t\t\t\t\t\t\t\t\t\t\t<input id="ff_<?php echo $fid; ?>_<?php echo $row_i; ?>_<?php echo $sid; ?>" type="<?php echo esc_attr( $sub_html ); ?>" name="fields[<?php echo $fid; ?>][<?php echo $row_i; ?>][<?php echo $sid; ?>]" data-sub-id="<?php echo $sid; ?>" placeholder="<?php echo $sph; ?>" <?php echo $sreq; ?> />
+\t\t\t\t\t\t\t\t\t\t\t\t<input id="<?php echo $sdom; ?>" type="<?php echo esc_attr( $sub_html ); ?>" name="fields[<?php echo $fid; ?>][<?php echo $row_i; ?>][<?php echo $sid; ?>]" data-sub-id="<?php echo $sid; ?>" placeholder="<?php echo $sph; ?>" <?php echo $sreq; ?> />
 \t\t\t\t\t\t\t\t\t\t\t<?php endif; ?>
 \t\t\t\t\t\t\t\t\t\t</div>
 \t\t\t\t\t\t\t\t\t<?php endforeach; ?>
@@ -1994,11 +2023,12 @@ ${
 \t\t\t\t\t\t\t\t\t\t$stype = sanitize_key( $sf['type'] ?? 'text' );
 \t\t\t\t\t\t\t\t\t\t$sreq  = ! empty( $sf['required'] ) ? 'required aria-required="true"' : '';
 \t\t\t\t\t\t\t\t\t\t$sph   = esc_attr( $sf['placeholder'] ?? '' );
+\t\t\t\t\t\t\t\t\t\t$tdom  = esc_attr( $dom_prefix . $fid . '___INDEX___' . $sid );
 \t\t\t\t\t\t\t\t\t?>
 \t\t\t\t\t\t\t\t\t\t<div class="ff-repeater-sub">
-\t\t\t\t\t\t\t\t\t\t\t<label for="ff_<?php echo $fid; ?>___INDEX___<?php echo $sid; ?>"><?php echo $slbl; ?><?php echo ! empty( $sf['required'] ) ? ' *' : ''; ?></label>
+\t\t\t\t\t\t\t\t\t\t\t<label for="<?php echo $tdom; ?>"><?php echo $slbl; ?><?php echo ! empty( $sf['required'] ) ? ' *' : ''; ?></label>
 \t\t\t\t\t\t\t\t\t\t\t<?php if ( 'select' === $stype ) : ?>
-\t\t\t\t\t\t\t\t\t\t\t\t<select id="ff_<?php echo $fid; ?>___INDEX___<?php echo $sid; ?>" name="fields[<?php echo $fid; ?>][__INDEX__][<?php echo $sid; ?>]" data-sub-id="<?php echo $sid; ?>" <?php echo $sreq; ?>>
+\t\t\t\t\t\t\t\t\t\t\t\t<select id="<?php echo $tdom; ?>" name="fields[<?php echo $fid; ?>][__INDEX__][<?php echo $sid; ?>]" data-sub-id="<?php echo $sid; ?>" <?php echo $sreq; ?>>
 \t\t\t\t\t\t\t\t\t\t\t\t\t<option value=""><?php esc_html_e( 'Select...', '${slug}' ); ?></option>
 \t\t\t\t\t\t\t\t\t\t\t\t\t<?php foreach ( (array) ( $sf['choices'] ?? array() ) as $opt ) : ?>
 \t\t\t\t\t\t\t\t\t\t\t\t\t\t<option value="<?php echo esc_attr( (string) $opt ); ?>"><?php echo esc_html( (string) $opt ); ?></option>
@@ -2007,7 +2037,7 @@ ${
 \t\t\t\t\t\t\t\t\t\t\t<?php else :
 \t\t\t\t\t\t\t\t\t\t\t\t$sub_html = 'email' === $stype ? 'email' : ( 'phone' === $stype ? 'tel' : ( 'number' === $stype ? 'number' : ( 'date' === $stype ? 'date' : 'text' ) ) );
 \t\t\t\t\t\t\t\t\t\t\t?>
-\t\t\t\t\t\t\t\t\t\t\t\t<input id="ff_<?php echo $fid; ?>___INDEX___<?php echo $sid; ?>" type="<?php echo esc_attr( $sub_html ); ?>" name="fields[<?php echo $fid; ?>][__INDEX__][<?php echo $sid; ?>]" data-sub-id="<?php echo $sid; ?>" placeholder="<?php echo $sph; ?>" <?php echo $sreq; ?> />
+\t\t\t\t\t\t\t\t\t\t\t\t<input id="<?php echo $tdom; ?>" type="<?php echo esc_attr( $sub_html ); ?>" name="fields[<?php echo $fid; ?>][__INDEX__][<?php echo $sid; ?>]" data-sub-id="<?php echo $sid; ?>" placeholder="<?php echo $sph; ?>" <?php echo $sreq; ?> />
 \t\t\t\t\t\t\t\t\t\t\t<?php endif; ?>
 \t\t\t\t\t\t\t\t\t\t</div>
 \t\t\t\t\t\t\t\t\t<?php endforeach; ?>
@@ -2024,13 +2054,14 @@ ${
 \t\t\t\t\t\t$use_floating  = $is_floating_lbl && in_array( $type, $float_types, true );
 \t\t\t\t\t\t$always_float  = in_array( $type, array( 'date', 'time', 'select' ), true );
 \t\t\t\t\t\t$effective_ph  = $use_floating ? ' ' : $ph;
+\t\t\t\t\t\t$fdom          = esc_attr( $dom_prefix . $fid );
 \t\t\t\t\t?>
 \t\t\t\t\t\t<?php if ( $use_floating ) : ?>
 \t\t\t\t\t\t\t<div class="ff-float-wrap<?php echo $always_float ? ' ff-float-always' : ''; ?>">
 \t\t\t\t\t\t\t\t<?php if ( 'textarea' === $type || 'address' === $type ) : ?>
-\t\t\t\t\t\t\t\t\t<textarea id="ff_<?php echo $fid; ?>" name="fields[<?php echo $fid; ?>]" placeholder=" " <?php echo $req; ?>><?php echo esc_textarea( $field['defaultValue'] ?? '' ); ?></textarea>
+\t\t\t\t\t\t\t\t\t<textarea id="<?php echo $fdom; ?>" name="fields[<?php echo $fid; ?>]" placeholder=" " <?php echo $req; ?>><?php echo esc_textarea( $field['defaultValue'] ?? '' ); ?></textarea>
 \t\t\t\t\t\t\t\t<?php elseif ( 'select' === $type ) : ?>
-\t\t\t\t\t\t\t\t\t<select id="ff_<?php echo $fid; ?>" name="fields[<?php echo $fid; ?>]" <?php echo $req; ?>>
+\t\t\t\t\t\t\t\t\t<select id="<?php echo $fdom; ?>" name="fields[<?php echo $fid; ?>]" <?php echo $req; ?>>
 \t\t\t\t\t\t\t\t\t\t<option value=""><?php esc_html_e( 'Select an option', '${slug}' ); ?></option>
 \t\t\t\t\t\t\t\t\t\t<?php foreach ( (array) ( $field['choices'] ?? array() ) as $choice ) : ?>
 \t\t\t\t\t\t\t\t\t\t\t<option value="<?php echo esc_attr( $choice['value'] ?? '' ); ?>"><?php echo esc_html( $choice['label'] ?? '' ); ?></option>
@@ -2045,16 +2076,16 @@ ${
 \t\t\t\t\t\t\t\t\telseif ( 'time' === $type ) { $html_type = 'time'; }
 \t\t\t\t\t\t\t\t\telseif ( 'number' === $type || 'quantity' === $type ) { $html_type = 'number'; }
 \t\t\t\t\t\t\t\t?>
-\t\t\t\t\t\t\t\t\t<input id="ff_<?php echo $fid; ?>" type="<?php echo esc_attr( $html_type ); ?>" name="fields[<?php echo $fid; ?>]" value="<?php echo $def; ?>" placeholder=" " <?php echo $req; ?> />
+\t\t\t\t\t\t\t\t\t<input id="<?php echo $fdom; ?>" type="<?php echo esc_attr( $html_type ); ?>" name="fields[<?php echo $fid; ?>]" value="<?php echo $def; ?>" placeholder=" " <?php echo $req; ?> />
 \t\t\t\t\t\t\t\t<?php endif; ?>
-\t\t\t\t\t\t\t\t<label class="ff-float-label" for="ff_<?php echo $fid; ?>"><?php echo $label; ?><?php echo ! empty( $field['required'] ) ? ' <span aria-hidden="true">*</span>' : ''; ?></label>
+\t\t\t\t\t\t\t\t<label class="ff-float-label" for="<?php echo $fdom; ?>"><?php echo $label; ?><?php echo ! empty( $field['required'] ) ? ' <span aria-hidden="true">*</span>' : ''; ?></label>
 \t\t\t\t\t\t\t</div>
 \t\t\t\t\t\t<?php else : ?>
-\t\t\t\t\t\t\t<label for="ff_<?php echo $fid; ?>"><?php echo $label; ?><?php echo ! empty( $field['required'] ) ? ' <span aria-hidden="true">*</span>' : ''; ?></label>
+\t\t\t\t\t\t\t<label for="<?php echo $fdom; ?>"><?php echo $label; ?><?php echo ! empty( $field['required'] ) ? ' <span aria-hidden="true">*</span>' : ''; ?></label>
 \t\t\t\t\t\t\t<?php if ( 'textarea' === $type || 'address' === $type ) : ?>
-\t\t\t\t\t\t\t\t<textarea id="ff_<?php echo $fid; ?>" name="fields[<?php echo $fid; ?>]" placeholder="<?php echo $effective_ph; ?>" <?php echo $req; ?>><?php echo esc_textarea( $field['defaultValue'] ?? '' ); ?></textarea>
+\t\t\t\t\t\t\t\t<textarea id="<?php echo $fdom; ?>" name="fields[<?php echo $fid; ?>]" placeholder="<?php echo $effective_ph; ?>" <?php echo $req; ?>><?php echo esc_textarea( $field['defaultValue'] ?? '' ); ?></textarea>
 \t\t\t\t\t\t\t<?php elseif ( 'select' === $type || 'multiselect' === $type ) : ?>
-\t\t\t\t\t\t\t\t<select id="ff_<?php echo $fid; ?>" name="fields[<?php echo $fid; ?>]<?php echo 'multiselect' === $type ? '[]' : ''; ?>" <?php echo 'multiselect' === $type ? 'multiple' : ''; ?> <?php echo $req; ?>>
+\t\t\t\t\t\t\t\t<select id="<?php echo $fdom; ?>" name="fields[<?php echo $fid; ?>]<?php echo 'multiselect' === $type ? '[]' : ''; ?>" <?php echo 'multiselect' === $type ? 'multiple' : ''; ?> <?php echo $req; ?>>
 \t\t\t\t\t\t\t\t\t<?php if ( 'select' === $type ) : ?><option value=""><?php esc_html_e( 'Select an option', '${slug}' ); ?></option><?php endif; ?>
 \t\t\t\t\t\t\t\t\t<?php foreach ( (array) ( $field['choices'] ?? array() ) as $choice ) : ?>
 \t\t\t\t\t\t\t\t\t\t<option value="<?php echo esc_attr( $choice['value'] ?? '' ); ?>"><?php echo esc_html( $choice['label'] ?? '' ); ?></option>
@@ -2070,7 +2101,7 @@ ${
 \t\t\t\t\t\t\t\telseif ( 'file' === $type ) { $html_type = 'file'; }
 \t\t\t\t\t\t\t\telseif ( 'number' === $type || 'quantity' === $type ) { $html_type = 'number'; }
 \t\t\t\t\t\t\t?>
-\t\t\t\t\t\t\t\t<input id="ff_<?php echo $fid; ?>" type="<?php echo esc_attr( $html_type ); ?>" name="fields[<?php echo $fid; ?>]" value="<?php echo 'file' === $html_type ? '' : $def; ?>" placeholder="<?php echo $effective_ph; ?>" <?php echo $req; ?> />
+\t\t\t\t\t\t\t\t<input id="<?php echo $fdom; ?>" type="<?php echo esc_attr( $html_type ); ?>" name="fields[<?php echo $fid; ?>]" value="<?php echo 'file' === $html_type ? '' : $def; ?>" placeholder="<?php echo $effective_ph; ?>" <?php echo $req; ?> />
 \t\t\t\t\t\t\t<?php endif; ?>
 \t\t\t\t\t\t<?php endif; ?>
 \t\t\t\t\t<?php endif; ?>
@@ -2400,12 +2431,22 @@ class FF_Rest_Api {
 \t\treturn current_user_can( 'manage_options' );
 \t}
 
+\tpublic static function can_edit_posts(): bool {
+\t\treturn current_user_can( 'edit_posts' );
+\t}
+
 \tpublic static function can_update_plugins(): bool {
 \t\treturn current_user_can( 'update_plugins' );
 \t}
 
 \tpublic static function register_routes(): void {
 \t\t$ns = '${slug}/v1';
+
+\t\tregister_rest_route( $ns, '/forms/picker', array(
+\t\t\t'methods'             => 'GET',
+\t\t\t'callback'            => array( __CLASS__, 'list_forms_for_picker' ),
+\t\t\t'permission_callback' => array( __CLASS__, 'can_edit_posts' ),
+\t\t) );
 
 \t\tregister_rest_route( $ns, '/forms', array(
 \t\t\tarray( 'methods' => 'GET',  'callback' => array( __CLASS__, 'list_forms' ),  'permission_callback' => array( __CLASS__, 'can_manage' ) ),
@@ -2483,6 +2524,27 @@ ${
 \t\t) );`
     : ''
 }
+\t}
+
+\tpublic static function list_forms_for_picker(): WP_REST_Response {
+\t\tglobal $wpdb;
+\t\t$forms_table = $wpdb->prefix . '${prefix}_forms';
+\t\t$rows        = $wpdb->get_results(
+\t\t\t$wpdb->prepare(
+\t\t\t\t"SELECT id, title, status FROM {$forms_table} WHERE status = %s ORDER BY id DESC",
+\t\t\t\t'active'
+\t\t\t),
+\t\t\tARRAY_A
+\t\t);
+\t\t$out         = array();
+\t\tforeach ( (array) $rows as $r ) {
+\t\t\t$out[] = array(
+\t\t\t\t'id'     => (int) $r['id'],
+\t\t\t\t'title'  => (string) $r['title'],
+\t\t\t\t'status' => (string) $r['status'],
+\t\t\t);
+\t\t}
+\t\treturn new WP_REST_Response( $out, 200 );
 \t}
 
 \tpublic static function list_forms(): WP_REST_Response {
@@ -2830,13 +2892,35 @@ ${
 \t\t\t\t400
 \t\t\t);
 \t\t}
-\t\t$params['manifest_url'] = $normalized;
-\t\t$clean                  = FF_Updater::sanitize_settings( $params );
+
+\t\t$repo_raw        = isset( $params['github_repo'] ) ? trim( (string) $params['github_repo'] ) : '';
+\t\t$normalized_repo = '' === $repo_raw ? '' : FF_Updater::normalize_github_repo( $repo_raw );
+\t\tif ( '' !== $repo_raw && '' === $normalized_repo ) {
+\t\t\treturn new WP_REST_Response(
+\t\t\t\tarray( 'message' => __( 'Enter a valid GitHub repository (owner/repo or https://github.com/owner/repo).', '${slug}' ) ),
+\t\t\t\t400
+\t\t\t);
+\t\t}
+
+\t\t$asset_raw   = isset( $params['github_asset_name'] ) ? trim( (string) $params['github_asset_name'] ) : '';
+\t\t$clean_asset = '' === $asset_raw ? '' : FF_Updater::sanitize_github_asset_name( $asset_raw );
+\t\tif ( '' !== $asset_raw && '' === $clean_asset ) {
+\t\t\treturn new WP_REST_Response(
+\t\t\t\tarray( 'message' => __( 'GitHub asset filename must end with .zip and contain only letters, numbers, dots, hyphens, or underscores.', '${slug}' ) ),
+\t\t\t\t400
+\t\t\t);
+\t\t}
+
+\t\t$params['manifest_url']      = $normalized;
+\t\t$params['github_repo']       = $normalized_repo;
+\t\t$params['github_asset_name'] = $clean_asset;
+\t\t$clean                       = FF_Updater::sanitize_settings( $params );
 \t\tupdate_option( '${prefix}_updater_settings', $clean );
 \t\tFF_Cache::invalidate_option( '${prefix}_updater_settings' );
 \t\tdelete_site_transient( FF_Updater::TRANSIENT_KEY );
-\t\t$status              = FF_Updater::get_status();
-\t\t$status['converted'] = ( '' !== $normalized && $normalized !== $manifest_raw );
+\t\t$status                     = FF_Updater::get_status();
+\t\t$status['converted']        = ( '' !== $normalized && $normalized !== $manifest_raw );
+\t\t$status['github_converted'] = ( '' !== $normalized_repo && $normalized_repo !== $repo_raw );
 \t\treturn new WP_REST_Response( $status, 200 );
 \t}
 
@@ -2905,7 +2989,7 @@ class FF_Admin {
 \t\tadd_submenu_page( '${slug}', __( 'Import & Export', '${slug}' ), __( 'Import / Export', '${slug}' ), 'manage_options', '${slug}-import-export', array( __CLASS__, 'render_app' ) );
 \t\tadd_submenu_page( '${slug}', __( 'Anti-Spam & CAPTCHA Settings', '${slug}' ), __( 'Anti-Spam', '${slug}' ), 'manage_options', '${slug}-recaptcha', array( __CLASS__, 'render_app' ) );
 \t\tadd_submenu_page( '${slug}', __( 'Mailgun & SMTP Settings', '${slug}' ), __( 'Mail & SMTP', '${slug}' ), 'manage_options', '${slug}-mailer', array( __CLASS__, 'render_app' ) );
-\t\tadd_submenu_page( '${slug}', __( 'Plugin Updates & Google Drive Feed', '${slug}' ), __( 'Updates', '${slug}' ), 'manage_options', '${slug}-updates', array( __CLASS__, 'render_app' ) );
+\t\tadd_submenu_page( '${slug}', __( 'Plugin Updates (Google Drive & GitHub Releases)', '${slug}' ), __( 'Updates', '${slug}' ), 'manage_options', '${slug}-updates', array( __CLASS__, 'render_app' ) );
 \t}
 
 \tpublic static function enqueue_admin_assets(): void {
@@ -2942,11 +3026,11 @@ class FF_Admin {
 `,
   });
 
-  // 8b. Native WordPress 6.8 Google Drive Auto-Updater (FF_Updater)
+  // 8b. Native WordPress 6.8 Dual-Source Auto-Updater (Google Drive & GitHub Releases with Primary + Automatic Fallback)
   files.push({
     path: `${slug}/includes/class-ff-updater.php`,
     language: 'php',
-    description: 'Native WordPress 6.8 plugin auto-updater hooked into pre_set_site_transient_update_plugins, no_update (auto-updates toggle), plugins_api changelog modal, upgrader_pre_download SHA-256 verification, and upgrader_source_selection slug normalization.',
+    description: 'Native WordPress 6.8 plugin auto-updater supporting Google Drive manifests and GitHub Releases (public + optional private repo token) with primary source selection, automatic secondary failover, SHA-256 verification, and plugin directory normalization.',
     content: `<?php
 if ( ! defined( 'ABSPATH' ) ) {
 \texit;
@@ -2966,8 +3050,16 @@ class FF_Updater {
 \t\tadd_action( 'admin_init', array( __CLASS__, 'handle_manual_check_action' ) );
 \t}
 
+\tpublic static function default_source(): string {
+\t\treturn '${updateSource}';
+\t}
+
 \tpublic static function default_manifest_url(): string {
 \t\treturn self::normalize_drive_url( '${phpSingleQuoteEscape(upd.manifestUrl || '')}' );
+\t}
+
+\tpublic static function default_github_repo(): string {
+\t\treturn self::normalize_github_repo( '${phpSingleQuoteEscape(safeGithubRepo)}' );
 \t}
 
 \tpublic static function is_allowed_drive_url( string $url ): bool {
@@ -2980,6 +3072,28 @@ class FF_Updater {
 \t\t}
 \t\t$host = strtolower( (string) $parts['host'] );
 \t\treturn in_array( $host, array( 'drive.google.com', 'drive.usercontent.google.com', 'docs.google.com' ), true );
+\t}
+
+\tpublic static function is_allowed_github_url( string $url ): bool {
+\t\t$parts = wp_parse_url( trim( $url ) );
+\t\tif ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+\t\t\treturn false;
+\t\t}
+\t\tif ( 'https' !== strtolower( (string) $parts['scheme'] ) ) {
+\t\t\treturn false;
+\t\t}
+\t\t$host = strtolower( (string) $parts['host'] );
+\t\treturn in_array(
+\t\t\t$host,
+\t\t\tarray(
+\t\t\t\t'api.github.com',
+\t\t\t\t'github.com',
+\t\t\t\t'objects.githubusercontent.com',
+\t\t\t\t'release-assets.githubusercontent.com',
+\t\t\t\t'codeload.github.com',
+\t\t\t),
+\t\t\ttrue
+\t\t);
 \t}
 
 \tpublic static function normalize_drive_url( string $url ): string {
@@ -3011,60 +3125,173 @@ class FF_Updater {
 \t\treturn 'https://drive.google.com/uc?export=download&id=' . rawurlencode( $file_id );
 \t}
 
+\tpublic static function normalize_github_repo( string $raw ): string {
+\t\t$trimmed = trim( $raw );
+\t\tif ( '' === $trimmed ) {
+\t\t\treturn '';
+\t\t}
+\t\t$candidate = $trimmed;
+\t\tif ( preg_match( '#^git@github\\.com:([^/]+)/([^/]+?)(?:\\.git)?$#i', $candidate, $m ) ) {
+\t\t\t$candidate = $m[1] . '/' . $m[2];
+\t\t} elseif ( preg_match( '#^https?://#i', $candidate ) ) {
+\t\t\t$parts = wp_parse_url( $candidate );
+\t\t\tif ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+\t\t\t\treturn '';
+\t\t\t}
+\t\t\tif ( 'https' !== strtolower( (string) $parts['scheme'] ) ) {
+\t\t\t\treturn '';
+\t\t\t}
+\t\t\t$host = strtolower( (string) $parts['host'] );
+\t\t\t$segs = array_values( array_filter( explode( '/', trim( (string) ( $parts['path'] ?? '' ), '/' ) ), 'strlen' ) );
+\t\t\tif ( 'api.github.com' === $host ) {
+\t\t\t\tif ( count( $segs ) < 3 || 'repos' !== $segs[0] ) {
+\t\t\t\t\treturn '';
+\t\t\t\t}
+\t\t\t\t$candidate = $segs[1] . '/' . $segs[2];
+\t\t\t} elseif ( 'github.com' === $host || 'www.github.com' === $host ) {
+\t\t\t\tif ( count( $segs ) < 2 ) {
+\t\t\t\t\treturn '';
+\t\t\t\t}
+\t\t\t\t$candidate = $segs[0] . '/' . $segs[1];
+\t\t\t} else {
+\t\t\t\treturn '';
+\t\t\t}
+\t\t} else {
+\t\t\t$candidate = trim( $candidate, '/' );
+\t\t}
+\t\t$candidate = preg_replace( '/\\.git$/i', '', $candidate );
+\t\t$pieces    = array_values( array_filter( explode( '/', (string) $candidate ), 'strlen' ) );
+\t\tif ( 2 !== count( $pieces ) ) {
+\t\t\treturn '';
+\t\t}
+\t\t$owner = $pieces[0];
+\t\t$repo  = $pieces[1];
+\t\tif ( '.' === $repo || '..' === $repo ) {
+\t\t\treturn '';
+\t\t}
+\t\tif ( ! preg_match( '/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/', $owner ) ) {
+\t\t\treturn '';
+\t\t}
+\t\tif ( ! preg_match( '/^[A-Za-z0-9._-]{1,100}$/', $repo ) ) {
+\t\t\treturn '';
+\t\t}
+\t\treturn $owner . '/' . $repo;
+\t}
+
+\tpublic static function sanitize_github_asset_name( string $raw ): string {
+\t\t$trimmed = trim( $raw );
+\t\tif ( '' === $trimmed || false !== strpos( $trimmed, '..' ) ) {
+\t\t\treturn '';
+\t\t}
+\t\tif ( ! preg_match( '/^[A-Za-z0-9._-]{1,120}\\.zip$/i', $trimmed ) ) {
+\t\t\treturn '';
+\t\t}
+\t\treturn $trimmed;
+\t}
+
+\tpublic static function get_github_token(): string {
+\t\tif ( defined( '${constPrefix}_GITHUB_TOKEN' ) && is_string( constant( '${constPrefix}_GITHUB_TOKEN' ) ) ) {
+\t\t\treturn trim( (string) constant( '${constPrefix}_GITHUB_TOKEN' ) );
+\t\t}
+\t\t$saved = FF_Cache::get_option_cached( self::OPTION_KEY, array() );
+\t\treturn is_array( $saved ) && ! empty( $saved['github_token'] ) ? trim( (string) $saved['github_token'] ) : '';
+\t}
+
 \tpublic static function get_settings(): array {
-\t\t$bundled  = self::default_manifest_url();
-\t\t$defaults = array(
-\t\t\t'enabled'       => ${upd.enabled ? 'true' : 'false'},
-\t\t\t'manifest_url'  => $bundled,
-\t\t\t'verify_sha256' => ${upd.verifySha256 ? 'true' : 'false'},
+\t\t$bundled_manifest = self::default_manifest_url();
+\t\t$bundled_repo     = self::default_github_repo();
+\t\t$defaults         = array(
+\t\t\t'enabled'                    => ${upd.enabled ? 'true' : 'false'},
+\t\t\t'source'                     => self::default_source(),
+\t\t\t'fallback_to_secondary'      => ${upd.fallbackToSecondary !== false ? 'true' : 'false'},
+\t\t\t'manifest_url'               => $bundled_manifest,
+\t\t\t'github_repo'                => $bundled_repo,
+\t\t\t'github_asset_name'          => self::sanitize_github_asset_name( '${phpSingleQuoteEscape(upd.githubAssetName || '')}' ),
+\t\t\t'github_include_prereleases' => ${upd.githubIncludePrereleases ? 'true' : 'false'},
+\t\t\t'github_token'               => '',
+\t\t\t'verify_sha256'              => ${upd.verifySha256 ? 'true' : 'false'},
 \t\t);
 \t\t$saved = FF_Cache::get_option_cached( self::OPTION_KEY, array() );
 \t\t$opts  = wp_parse_args( is_array( $saved ) ? $saved : array(), $defaults );
-\t\t$opts['manifest_url'] = self::normalize_drive_url( (string) $opts['manifest_url'] );
-\t\tif ( '' === $opts['manifest_url'] && '' !== $bundled ) {
-\t\t\t$opts['manifest_url'] = $bundled;
+
+\t\t$opts['source']                = 'github' === (string) $opts['source'] ? 'github' : 'google_drive';
+\t\t$opts['fallback_to_secondary'] = ! empty( $opts['fallback_to_secondary'] );
+\t\t$opts['manifest_url']          = self::normalize_drive_url( (string) $opts['manifest_url'] );
+\t\tif ( '' === $opts['manifest_url'] && '' !== $bundled_manifest ) {
+\t\t\t$opts['manifest_url'] = $bundled_manifest;
+\t\t}
+\t\t$opts['github_repo'] = self::normalize_github_repo( (string) $opts['github_repo'] );
+\t\tif ( '' === $opts['github_repo'] && '' !== $bundled_repo ) {
+\t\t\t$opts['github_repo'] = $bundled_repo;
+\t\t}
+\t\t$opts['github_asset_name']          = self::sanitize_github_asset_name( (string) $opts['github_asset_name'] );
+\t\t$opts['github_include_prereleases'] = ! empty( $opts['github_include_prereleases'] );
+
+\t\tif ( defined( '${constPrefix}_UPDATE_SOURCE' ) && is_string( constant( '${constPrefix}_UPDATE_SOURCE' ) ) ) {
+\t\t\t$const_src      = strtolower( trim( (string) constant( '${constPrefix}_UPDATE_SOURCE' ) ) );
+\t\t\t$opts['source'] = 'github' === $const_src ? 'github' : 'google_drive';
 \t\t}
 \t\tif ( defined( '${constPrefix}_UPDATE_MANIFEST_URL' ) && is_string( constant( '${constPrefix}_UPDATE_MANIFEST_URL' ) ) ) {
 \t\t\t$const_raw            = trim( (string) constant( '${constPrefix}_UPDATE_MANIFEST_URL' ) );
 \t\t\t$const_norm           = self::normalize_drive_url( $const_raw );
 \t\t\t$opts['manifest_url'] = '' !== $const_norm ? $const_norm : $const_raw;
 \t\t}
+\t\tif ( defined( '${constPrefix}_GITHUB_REPO' ) && is_string( constant( '${constPrefix}_GITHUB_REPO' ) ) ) {
+\t\t\t$const_repo_raw      = trim( (string) constant( '${constPrefix}_GITHUB_REPO' ) );
+\t\t\t$const_repo_norm     = self::normalize_github_repo( $const_repo_raw );
+\t\t\t$opts['github_repo'] = '' !== $const_repo_norm ? $const_repo_norm : $const_repo_raw;
+\t\t}
 \t\treturn $opts;
 \t}
 
 \tpublic static function sanitize_settings( array $input ): array {
-\t\t$current   = self::get_settings();
-\t\t$url_raw   = isset( $input['manifest_url'] ) ? trim( (string) $input['manifest_url'] ) : (string) $current['manifest_url'];
-\t\t$clean_url = '' === $url_raw ? '' : self::normalize_drive_url( $url_raw );
+\t\t$saved   = FF_Cache::get_option_cached( self::OPTION_KEY, array() );
+\t\t$current = self::get_settings();
+\t\t$source  = isset( $input['source'] ) && 'github' === (string) $input['source'] ? 'github' : 'google_drive';
+\t\t$url_raw = isset( $input['manifest_url'] ) ? trim( (string) $input['manifest_url'] ) : (string) $current['manifest_url'];
+\t\t$repo_in = isset( $input['github_repo'] ) ? trim( (string) $input['github_repo'] ) : (string) $current['github_repo'];
+\t\t$ast_in  = isset( $input['github_asset_name'] ) ? trim( (string) $input['github_asset_name'] ) : (string) $current['github_asset_name'];
+
+\t\t$existing_token = is_array( $saved ) && ! empty( $saved['github_token'] ) ? trim( (string) $saved['github_token'] ) : '';
+\t\t$next_token     = $existing_token;
+\t\tif ( ! empty( $input['clear_github_token'] ) ) {
+\t\t\t$next_token = '';
+\t\t} elseif ( isset( $input['github_token'] ) && is_string( $input['github_token'] ) && '' !== trim( $input['github_token'] ) ) {
+\t\t\t$next_token = sanitize_text_field( trim( $input['github_token'] ) );
+\t\t}
+
 \t\treturn array(
-\t\t\t'enabled'       => ! empty( $input['enabled'] ),
-\t\t\t'manifest_url'  => $clean_url,
-\t\t\t'verify_sha256' => ! empty( $input['verify_sha256'] ),
+\t\t\t'enabled'                    => ! empty( $input['enabled'] ),
+\t\t\t'source'                     => $source,
+\t\t\t'fallback_to_secondary'      => ! empty( $input['fallback_to_secondary'] ),
+\t\t\t'manifest_url'               => '' === $url_raw ? '' : self::normalize_drive_url( $url_raw ),
+\t\t\t'github_repo'                => '' === $repo_in ? '' : self::normalize_github_repo( $repo_in ),
+\t\t\t'github_asset_name'          => '' === $ast_in ? '' : self::sanitize_github_asset_name( $ast_in ),
+\t\t\t'github_include_prereleases' => ! empty( $input['github_include_prereleases'] ),
+\t\t\t'github_token'               => $next_token,
+\t\t\t'verify_sha256'              => ! empty( $input['verify_sha256'] ),
 \t\t);
 \t}
 
-\tpublic static function fetch_remote_manifest( bool $force = false ): ?array {
-\t\t$opts = self::get_settings();
-\t\tif ( empty( $opts['enabled'] ) || empty( $opts['manifest_url'] ) ) {
-\t\t\treturn null;
+\tprivate static function is_source_configured( string $source, array $opts ): bool {
+\t\tif ( 'github' === $source ) {
+\t\t\treturn '' !== trim( (string) ( $opts['github_repo'] ?? '' ) );
 \t\t}
-\t\t$manifest_url = (string) $opts['manifest_url'];
+\t\treturn '' !== trim( (string) ( $opts['manifest_url'] ?? '' ) );
+\t}
+
+\tprivate static function fetch_google_drive_manifest( array $opts ): array {
+\t\t$manifest_url = (string) ( $opts['manifest_url'] ?? '' );
 \t\t$normalized   = self::normalize_drive_url( $manifest_url );
 \t\tif ( '' !== $normalized ) {
 \t\t\t$manifest_url = $normalized;
 \t\t}
 \t\tif ( ! self::is_allowed_drive_url( $manifest_url ) ) {
 \t\t\treturn array(
-\t\t\t\t'error'      => __( 'Update manifest URL is not on an allowed Google Drive HTTPS host.', '${slug}' ),
+\t\t\t\t'source'     => 'google_drive',
+\t\t\t\t'error'      => __( 'Google Drive manifest URL is not on an allowed Google Drive HTTPS host.', '${slug}' ),
 \t\t\t\t'checked_at' => gmdate( 'c' ),
 \t\t\t);
-\t\t}
-
-\t\tif ( ! $force ) {
-\t\t\t$cached = get_site_transient( self::TRANSIENT_KEY );
-\t\t\tif ( is_array( $cached ) ) {
-\t\t\t\treturn $cached;
-\t\t\t}
 \t\t}
 
 \t\t$response = wp_safe_remote_get(
@@ -3079,12 +3306,11 @@ class FF_Updater {
 \t\t);
 
 \t\tif ( is_wp_error( $response ) ) {
-\t\t\t$err = array(
+\t\t\treturn array(
+\t\t\t\t'source'     => 'google_drive',
 \t\t\t\t'error'      => $response->get_error_message(),
 \t\t\t\t'checked_at' => gmdate( 'c' ),
 \t\t\t);
-\t\t\tset_site_transient( self::TRANSIENT_KEY, $err, 900 );
-\t\t\treturn $err;
 \t\t}
 
 \t\t$code = (int) wp_remote_retrieve_response_code( $response );
@@ -3092,22 +3318,20 @@ class FF_Updater {
 \t\t$data = json_decode( $body, true );
 
 \t\tif ( 200 !== $code || ! is_array( $data ) || empty( $data['version'] ) || empty( $data['download_url'] ) ) {
-\t\t\t$err = array(
-\t\t\t\t'error'      => sprintf( __( 'Invalid update manifest response (HTTP %d). Ensure the manifest file is shared via read-only link.', '${slug}' ), $code ),
+\t\t\treturn array(
+\t\t\t\t'source'     => 'google_drive',
+\t\t\t\t'error'      => sprintf( __( 'Invalid Google Drive manifest response (HTTP %d). Ensure the manifest file is shared via read-only link.', '${slug}' ), $code ),
 \t\t\t\t'checked_at' => gmdate( 'c' ),
 \t\t\t);
-\t\t\tset_site_transient( self::TRANSIENT_KEY, $err, 900 );
-\t\t\treturn $err;
 \t\t}
 
 \t\t$download_url = esc_url_raw( (string) $data['download_url'] );
 \t\tif ( ! self::is_allowed_drive_url( $download_url ) ) {
-\t\t\t$err = array(
+\t\t\treturn array(
+\t\t\t\t'source'     => 'google_drive',
 \t\t\t\t'error'      => __( 'Manifest download_url must be a valid Google Drive HTTPS URL.', '${slug}' ),
 \t\t\t\t'checked_at' => gmdate( 'c' ),
 \t\t\t);
-\t\t\tset_site_transient( self::TRANSIENT_KEY, $err, 900 );
-\t\t\treturn $err;
 \t\t}
 
 \t\t$sha256_raw = strtolower( trim( (string) ( $data['sha256'] ?? '' ) ) );
@@ -3120,7 +3344,8 @@ class FF_Updater {
 \t\t\t$raw_changelog = wp_strip_all_tags( $data['sections']['changelog'] );
 \t\t}
 
-\t\t$manifest = array(
+\t\treturn array(
+\t\t\t'source'       => 'google_drive',
 \t\t\t'name'         => sanitize_text_field( (string) ( $data['name'] ?? '${phpSingleQuoteEscape(config.pluginName)}' ) ),
 \t\t\t'slug'         => '${slug}',
 \t\t\t'version'      => sanitize_text_field( (string) $data['version'] ),
@@ -3131,12 +3356,281 @@ class FF_Updater {
 \t\t\t'requires_php' => sanitize_text_field( (string) ( $data['requires_php'] ?? '${config.requiresPhp}' ) ),
 \t\t\t'last_updated' => sanitize_text_field( (string) ( $data['last_updated'] ?? gmdate( 'c' ) ) ),
 \t\t\t'homepage'     => esc_url_raw( (string) ( $data['homepage'] ?? 'https://formaforge.dev' ) ),
+\t\t\t'release_url'  => esc_url_raw( (string) ( $data['homepage'] ?? $manifest_url ) ),
 \t\t\t'changelog'    => sanitize_textarea_field( $raw_changelog ),
 \t\t\t'checked_at'   => gmdate( 'c' ),
 \t\t);
+\t}
 
-\t\tset_site_transient( self::TRANSIENT_KEY, $manifest, self::CACHE_TTL );
-\t\treturn $manifest;
+\tprivate static function fetch_github_manifest( array $opts ): array {
+\t\t$repo = self::normalize_github_repo( (string) ( $opts['github_repo'] ?? '' ) );
+\t\tif ( '' === $repo ) {
+\t\t\treturn array(
+\t\t\t\t'source'     => 'github',
+\t\t\t\t'error'      => __( 'GitHub repository is not configured or invalid. Use owner/repo format.', '${slug}' ),
+\t\t\t\t'checked_at' => gmdate( 'c' ),
+\t\t\t);
+\t\t}
+
+\t\t$include_pre = ! empty( $opts['github_include_prereleases'] );
+\t\t$endpoint    = $include_pre
+\t\t\t? 'https://api.github.com/repos/' . $repo . '/releases?per_page=10'
+\t\t\t: 'https://api.github.com/repos/' . $repo . '/releases/latest';
+
+\t\t$headers = array(
+\t\t\t'Accept'               => 'application/vnd.github+json',
+\t\t\t'X-GitHub-Api-Version' => '2022-11-28',
+\t\t\t'User-Agent'           => 'FormaForge-WordPress-Updater/' . ${constPrefix}_VERSION,
+\t\t);
+\t\t$token   = self::get_github_token();
+\t\tif ( '' !== $token ) {
+\t\t\t$headers['Authorization'] = 'Bearer ' . $token;
+\t\t}
+
+\t\t$response = wp_safe_remote_get(
+\t\t\t$endpoint,
+\t\t\tarray(
+\t\t\t\t'timeout'     => 15,
+\t\t\t\t'redirection' => 5,
+\t\t\t\t'headers'     => $headers,
+\t\t\t)
+\t\t);
+
+\t\tif ( is_wp_error( $response ) ) {
+\t\t\treturn array(
+\t\t\t\t'source'     => 'github',
+\t\t\t\t'error'      => $response->get_error_message(),
+\t\t\t\t'checked_at' => gmdate( 'c' ),
+\t\t\t);
+\t\t}
+
+\t\t$code = (int) wp_remote_retrieve_response_code( $response );
+\t\t$body = (string) wp_remote_retrieve_body( $response );
+\t\t$data = json_decode( $body, true );
+
+\t\tif ( 200 !== $code || ! is_array( $data ) ) {
+\t\t\t$msg = ( is_array( $data ) && ! empty( $data['message'] ) ) ? sanitize_text_field( (string) $data['message'] ) : '';
+\t\t\tif ( 404 === $code ) {
+\t\t\t\t$err_text = __( 'GitHub repository or release not found (HTTP 404). Verify owner/repo, publish a release, or configure a GitHub token for private repositories.', '${slug}' );
+\t\t\t} elseif ( 401 === $code || 403 === $code ) {
+\t\t\t\t$err_text = sprintf( __( 'GitHub API authorization or rate limit error (HTTP %d)%s.', '${slug}' ), $code, '' !== $msg ? ': ' . $msg : '' );
+\t\t\t} else {
+\t\t\t\t$err_text = sprintf( __( 'Invalid GitHub Releases API response (HTTP %d)%s.', '${slug}' ), $code, '' !== $msg ? ': ' . $msg : '' );
+\t\t\t}
+\t\t\treturn array(
+\t\t\t\t'source'     => 'github',
+\t\t\t\t'error'      => $err_text,
+\t\t\t\t'checked_at' => gmdate( 'c' ),
+\t\t\t);
+\t\t}
+
+\t\t$release = null;
+\t\tif ( $include_pre ) {
+\t\t\tforeach ( $data as $candidate ) {
+\t\t\t\tif ( is_array( $candidate ) && empty( $candidate['draft'] ) && ! empty( $candidate['tag_name'] ) ) {
+\t\t\t\t\t$release = $candidate;
+\t\t\t\t\tbreak;
+\t\t\t\t}
+\t\t\t}
+\t\t} elseif ( empty( $data['draft'] ) && ! empty( $data['tag_name'] ) ) {
+\t\t\t$release = $data;
+\t\t}
+
+\t\tif ( ! is_array( $release ) ) {
+\t\t\treturn array(
+\t\t\t\t'source'     => 'github',
+\t\t\t\t'error'      => __( 'No published GitHub Releases found for this repository.', '${slug}' ),
+\t\t\t\t'checked_at' => gmdate( 'c' ),
+\t\t\t);
+\t\t}
+
+\t\t$tag     = trim( (string) $release['tag_name'] );
+\t\t$version = sanitize_text_field( ltrim( $tag, 'vV' ) );
+\t\tif ( '' === $version ) {
+\t\t\treturn array(
+\t\t\t\t'source'     => 'github',
+\t\t\t\t'error'      => __( 'Latest GitHub Release tag_name could not be parsed as a plugin version.', '${slug}' ),
+\t\t\t\t'checked_at' => gmdate( 'c' ),
+\t\t\t);
+\t\t}
+
+\t\t$assets    = isset( $release['assets'] ) && is_array( $release['assets'] ) ? $release['assets'] : array();
+\t\t$preferred = strtolower( trim( (string) ( $opts['github_asset_name'] ?? '' ) ) );
+\t\t$matched   = null;
+
+\t\tif ( '' !== $preferred ) {
+\t\t\tforeach ( $assets as $asset ) {
+\t\t\t\tif ( is_array( $asset ) && strtolower( trim( (string) ( $asset['name'] ?? '' ) ) ) === $preferred ) {
+\t\t\t\t\t$matched = $asset;
+\t\t\t\t\tbreak;
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t\tif ( ! is_array( $matched ) ) {
+\t\t\tforeach ( $assets as $asset ) {
+\t\t\t\tif ( is_array( $asset ) && strtolower( trim( (string) ( $asset['name'] ?? '' ) ) ) === '${slug}.zip' ) {
+\t\t\t\t\t$matched = $asset;
+\t\t\t\t\tbreak;
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t\tif ( ! is_array( $matched ) ) {
+\t\t\tforeach ( $assets as $asset ) {
+\t\t\t\t$aname = strtolower( trim( (string) ( $asset['name'] ?? '' ) ) );
+\t\t\t\tif ( is_array( $asset ) && 0 === strpos( $aname, '${slug}-' ) && '.zip' === substr( $aname, -4 ) ) {
+\t\t\t\t\t$matched = $asset;
+\t\t\t\t\tbreak;
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t\tif ( ! is_array( $matched ) ) {
+\t\t\tforeach ( $assets as $asset ) {
+\t\t\t\t$aname = strtolower( trim( (string) ( $asset['name'] ?? '' ) ) );
+\t\t\t\tif ( is_array( $asset ) && '.zip' === substr( $aname, -4 ) ) {
+\t\t\t\t\t$matched = $asset;
+\t\t\t\t\tbreak;
+\t\t\t\t}
+\t\t\t}
+\t\t}
+
+\t\t$download_url = '';
+\t\t$use_api_dl   = false;
+\t\tif ( is_array( $matched ) ) {
+\t\t\tif ( '' !== $token && ! empty( $matched['url'] ) ) {
+\t\t\t\t$download_url = esc_url_raw( (string) $matched['url'] );
+\t\t\t\t$use_api_dl   = true;
+\t\t\t} elseif ( ! empty( $matched['browser_download_url'] ) ) {
+\t\t\t\t$download_url = esc_url_raw( (string) $matched['browser_download_url'] );
+\t\t\t}
+\t\t} elseif ( ! empty( $release['zipball_url'] ) ) {
+\t\t\t$download_url = esc_url_raw( (string) $release['zipball_url'] );
+\t\t\t$use_api_dl   = ( '' !== $token );
+\t\t}
+
+\t\tif ( '' === $download_url || ! self::is_allowed_github_url( $download_url ) ) {
+\t\t\treturn array(
+\t\t\t\t'source'     => 'github',
+\t\t\t\t'error'      => __( 'Latest GitHub Release does not contain a valid ZIP download URL on an allowed GitHub HTTPS host.', '${slug}' ),
+\t\t\t\t'checked_at' => gmdate( 'c' ),
+\t\t\t);
+\t\t}
+
+\t\t$sha256 = '';
+\t\tif ( is_array( $matched ) && ! empty( $matched['digest'] ) && is_string( $matched['digest'] ) ) {
+\t\t\tif ( preg_match( '/^sha256:([a-f0-9]{64})$/i', trim( $matched['digest'] ), $dm ) ) {
+\t\t\t\t$sha256 = strtolower( $dm[1] );
+\t\t\t}
+\t\t}
+\t\t$release_body = isset( $release['body'] ) && is_string( $release['body'] ) ? $release['body'] : '';
+\t\tif ( '' === $sha256 && '' !== $release_body ) {
+\t\t\tif ( preg_match( '/SHA-?256\\s*[:=]\\s*\`?([a-f0-9]{64})\`?/i', $release_body, $bm ) ) {
+\t\t\t\t$sha256 = strtolower( $bm[1] );
+\t\t\t}
+\t\t}
+
+\t\t$html_url = ! empty( $release['html_url'] ) ? esc_url_raw( (string) $release['html_url'] ) : 'https://github.com/' . $repo . '/releases';
+\t\treturn array(
+\t\t\t'source'         => 'github',
+\t\t\t'name'           => '${phpSingleQuoteEscape(config.pluginName)}',
+\t\t\t'slug'           => '${slug}',
+\t\t\t'version'        => $version,
+\t\t\t'download_url'   => $download_url,
+\t\t\t'use_api_dl'     => $use_api_dl,
+\t\t\t'sha256'         => $sha256,
+\t\t\t'requires'       => '6.4',
+\t\t\t'tested'         => '${config.testedUpTo}',
+\t\t\t'requires_php'   => '${config.requiresPhp}',
+\t\t\t'last_updated'   => sanitize_text_field( (string) ( $release['published_at'] ?? $release['created_at'] ?? gmdate( 'c' ) ) ),
+\t\t\t'homepage'       => 'https://github.com/' . $repo,
+\t\t\t'release_url'    => $html_url,
+\t\t\t'changelog'      => sanitize_textarea_field( wp_strip_all_tags( $release_body ) ),
+\t\t\t'checked_at'     => gmdate( 'c' ),
+\t\t);
+\t}
+
+\tprivate static function fetch_by_source( string $source, array $opts ): array {
+\t\tif ( 'github' === $source ) {
+\t\t\treturn self::fetch_github_manifest( $opts );
+\t\t}
+\t\treturn self::fetch_google_drive_manifest( $opts );
+\t}
+
+\tpublic static function fetch_remote_manifest( bool $force = false ): ?array {
+\t\t$opts = self::get_settings();
+\t\tif ( empty( $opts['enabled'] ) ) {
+\t\t\treturn null;
+\t\t}
+
+\t\t$primary         = 'github' === $opts['source'] ? 'github' : 'google_drive';
+\t\t$secondary       = 'github' === $primary ? 'google_drive' : 'github';
+\t\t$primary_ready   = self::is_source_configured( $primary, $opts );
+\t\t$secondary_ready = ! empty( $opts['fallback_to_secondary'] ) && self::is_source_configured( $secondary, $opts );
+
+\t\tif ( ! $primary_ready && ! $secondary_ready ) {
+\t\t\treturn null;
+\t\t}
+
+\t\tif ( ! $force ) {
+\t\t\t$cached = get_site_transient( self::TRANSIENT_KEY );
+\t\t\tif ( is_array( $cached ) ) {
+\t\t\t\treturn $cached;
+\t\t\t}
+\t\t}
+
+\t\t$primary_error = '';
+\t\tif ( $primary_ready ) {
+\t\t\t$primary_res = self::fetch_by_source( $primary, $opts );
+\t\t\tif ( empty( $primary_res['error'] ) ) {
+\t\t\t\t$primary_res['primary_source'] = $primary;
+\t\t\t\t$primary_res['used_fallback']  = false;
+\t\t\t\t$primary_res['primary_error']  = '';
+\t\t\t\tset_site_transient( self::TRANSIENT_KEY, $primary_res, self::CACHE_TTL );
+\t\t\t\treturn $primary_res;
+\t\t\t}
+\t\t\t$primary_error = (string) $primary_res['error'];
+\t\t} else {
+\t\t\t$primary_error = 'github' === $primary
+\t\t\t\t? __( 'Primary GitHub repository is not configured.', '${slug}' )
+\t\t\t\t: __( 'Primary Google Drive manifest URL is not configured.', '${slug}' );
+\t\t}
+
+\t\tif ( $secondary_ready ) {
+\t\t\t$fallback_res = self::fetch_by_source( $secondary, $opts );
+\t\t\tif ( empty( $fallback_res['error'] ) ) {
+\t\t\t\t$fallback_res['primary_source'] = $primary;
+\t\t\t\t$fallback_res['used_fallback']  = true;
+\t\t\t\t$fallback_res['primary_error']  = $primary_error;
+\t\t\t\tset_site_transient( self::TRANSIENT_KEY, $fallback_res, self::CACHE_TTL );
+\t\t\t\treturn $fallback_res;
+\t\t\t}
+\t\t\t$combined_err = array(
+\t\t\t\t'source'         => $primary,
+\t\t\t\t'primary_source' => $primary,
+\t\t\t\t'used_fallback'  => false,
+\t\t\t\t'primary_error'  => $primary_error,
+\t\t\t\t'error'          => sprintf(
+\t\t\t\t\t__( 'Primary source (%1$s) failed: %2$s Fallback source (%3$s) also failed: %4$s', '${slug}' ),
+\t\t\t\t\t'github' === $primary ? 'GitHub Releases' : 'Google Drive',
+\t\t\t\t\t$primary_error,
+\t\t\t\t\t'github' === $secondary ? 'GitHub Releases' : 'Google Drive',
+\t\t\t\t\t(string) $fallback_res['error']
+\t\t\t\t),
+\t\t\t\t'checked_at'     => gmdate( 'c' ),
+\t\t\t);
+\t\t\tset_site_transient( self::TRANSIENT_KEY, $combined_err, 900 );
+\t\t\treturn $combined_err;
+\t\t}
+
+\t\t$err = array(
+\t\t\t'source'         => $primary,
+\t\t\t'primary_source' => $primary,
+\t\t\t'used_fallback'  => false,
+\t\t\t'primary_error'  => $primary_error,
+\t\t\t'error'          => $primary_error,
+\t\t\t'checked_at'     => gmdate( 'c' ),
+\t\t);
+\t\tset_site_transient( self::TRANSIENT_KEY, $err, 900 );
+\t\treturn $err;
 \t}
 
 \tpublic static function inject_update( $transient ) {
@@ -3149,12 +3643,13 @@ class FF_Updater {
 \t\t\treturn $transient;
 \t\t}
 
-\t\t$item = (object) array(
-\t\t\t'id'           => 'https://drive.google.com/${slug}-updates',
+\t\t$active_source = (string) ( $manifest['source'] ?? 'google_drive' );
+\t\t$item          = (object) array(
+\t\t\t'id'           => 'github' === $active_source ? ( $manifest['homepage'] ?: 'https://github.com/${slug}-updates' ) : 'https://drive.google.com/${slug}-updates',
 \t\t\t'slug'         => '${slug}',
 \t\t\t'plugin'       => ${constPrefix}_PLUGIN_BASENAME,
 \t\t\t'new_version'  => $manifest['version'],
-\t\t\t'url'          => $manifest['homepage'],
+\t\t\t'url'          => $manifest['release_url'] ?? $manifest['homepage'],
 \t\t\t'package'      => $manifest['download_url'],
 \t\t\t'tested'       => $manifest['tested'],
 \t\t\t'requires'     => $manifest['requires'],
@@ -3183,9 +3678,10 @@ class FF_Updater {
 \t\t\treturn $result;
 \t\t}
 
+\t\t$source_label   = 'github' === (string) ( $manifest['source'] ?? '' ) ? 'GitHub Releases' : 'Google Drive';
 \t\t$changelog_html = ! empty( $manifest['changelog'] )
 \t\t\t? nl2br( esc_html( $manifest['changelog'] ) )
-\t\t\t: esc_html__( 'Release published from FormaForge Studio via Google Drive.', '${slug}' );
+\t\t\t: sprintf( esc_html__( 'Release published from FormaForge Studio via %s.', '${slug}' ), esc_html( $source_label ) );
 
 \t\treturn (object) array(
 \t\t\t'name'          => $manifest['name'],
@@ -3199,10 +3695,64 @@ class FF_Updater {
 \t\t\t'last_updated'  => $manifest['last_updated'],
 \t\t\t'download_link' => $manifest['download_url'],
 \t\t\t'sections'      => array(
-\t\t\t\t'description' => esc_html__( '${phpSingleQuoteEscape(config.pluginName)} package delivered via Google Drive release manifest with SHA-256 verification.', '${slug}' ),
+\t\t\t\t'description' => sprintf( esc_html__( '${phpSingleQuoteEscape(config.pluginName)} package delivered via %s with SHA-256 verification.', '${slug}' ), esc_html( $source_label ) ),
 \t\t\t\t'changelog'   => '<h4>' . esc_html( $manifest['version'] ) . '</h4><p>' . $changelog_html . '</p>',
 \t\t\t),
 \t\t);
+\t}
+
+\tprivate static function download_github_package( string $package, bool $use_api_dl ) {
+\t\tif ( ! self::is_allowed_github_url( $package ) ) {
+\t\t\treturn new WP_Error( 'ff_invalid_package_host', __( 'Blocked plugin update download from non-GitHub host.', '${slug}' ) );
+\t\t}
+
+\t\t$token = self::get_github_token();
+\t\tif ( ! $use_api_dl || '' === $token ) {
+\t\t\treturn download_url( $package, 300 );
+\t\t}
+
+\t\t// Two-step redirect download so Authorization header is sent ONLY to api.github.com and never forwarded to CDN hosts.
+\t\t$probe = wp_safe_remote_get(
+\t\t\t$package,
+\t\t\tarray(
+\t\t\t\t'timeout'     => 30,
+\t\t\t\t'redirection' => 0,
+\t\t\t\t'headers'     => array(
+\t\t\t\t\t'Authorization'        => 'Bearer ' . $token,
+\t\t\t\t\t'Accept'               => 'application/octet-stream',
+\t\t\t\t\t'X-GitHub-Api-Version' => '2022-11-28',
+\t\t\t\t\t'User-Agent'           => 'FormaForge-WordPress-Updater/' . ${constPrefix}_VERSION,
+\t\t\t\t),
+\t\t\t)
+\t\t);
+
+\t\tif ( is_wp_error( $probe ) ) {
+\t\t\treturn $probe;
+\t\t}
+
+\t\t$code = (int) wp_remote_retrieve_response_code( $probe );
+\t\tif ( in_array( $code, array( 301, 302, 303, 307, 308 ), true ) ) {
+\t\t\t$location = trim( (string) wp_remote_retrieve_header( $probe, 'location' ) );
+\t\t\tif ( '' === $location || ! self::is_allowed_github_url( $location ) ) {
+\t\t\t\treturn new WP_Error( 'ff_invalid_redirect_host', __( 'Blocked GitHub download redirect to untrusted host.', '${slug}' ) );
+\t\t\t}
+\t\t\treturn download_url( $location, 300 );
+\t\t}
+
+\t\tif ( 200 === $code ) {
+\t\t\t$tmp_file = wp_tempnam( '${slug}-update.zip' );
+\t\t\tif ( ! $tmp_file ) {
+\t\t\t\treturn new WP_Error( 'ff_temp_file_failed', __( 'Could not create temporary download file.', '${slug}' ) );
+\t\t\t}
+\t\t\t$written = file_put_contents( $tmp_file, wp_remote_retrieve_body( $probe ) );
+\t\t\tif ( false === $written ) {
+\t\t\t\twp_delete_file( $tmp_file );
+\t\t\t\treturn new WP_Error( 'ff_temp_write_failed', __( 'Could not write downloaded GitHub asset to temporary file.', '${slug}' ) );
+\t\t\t}
+\t\t\treturn $tmp_file;
+\t\t}
+
+\t\treturn new WP_Error( 'ff_github_download_failed', sprintf( __( 'GitHub Release asset download failed (HTTP %d).', '${slug}' ), $code ) );
 \t}
 
 \tpublic static function verify_downloaded_package( $reply, $package, $upgrader ) {
@@ -3215,11 +3765,16 @@ class FF_Updater {
 \t\t\treturn $reply;
 \t\t}
 
-\t\tif ( ! self::is_allowed_drive_url( $package ) ) {
-\t\t\treturn new WP_Error( 'ff_invalid_package_host', __( 'Blocked plugin update download from non-Google Drive host.', '${slug}' ) );
+\t\t$active_source = (string) ( $manifest['source'] ?? 'google_drive' );
+\t\tif ( 'github' === $active_source ) {
+\t\t\t$tmp_file = self::download_github_package( $package, ! empty( $manifest['use_api_dl'] ) );
+\t\t} else {
+\t\t\tif ( ! self::is_allowed_drive_url( $package ) ) {
+\t\t\t\treturn new WP_Error( 'ff_invalid_package_host', __( 'Blocked plugin update download from non-Google Drive host.', '${slug}' ) );
+\t\t\t}
+\t\t\t$tmp_file = download_url( $package, 300 );
 \t\t}
 
-\t\t$tmp_file = download_url( $package, 300 );
 \t\tif ( is_wp_error( $tmp_file ) ) {
 \t\t\treturn $tmp_file;
 \t\t}
@@ -3229,7 +3784,7 @@ class FF_Updater {
 \t\t\t$expected = (string) ( $manifest['sha256'] ?? '' );
 \t\t\tif ( '' === $expected ) {
 \t\t\t\twp_delete_file( $tmp_file );
-\t\t\t\treturn new WP_Error( 'ff_missing_sha256', __( 'SHA-256 verification is enabled, but the release manifest does not include a valid SHA-256 checksum.', '${slug}' ) );
+\t\t\t\treturn new WP_Error( 'ff_missing_sha256', __( 'SHA-256 verification is enabled, but the release does not include a valid SHA-256 checksum.', '${slug}' ) );
 \t\t\t}
 \t\t\t$actual = hash_file( 'sha256', $tmp_file );
 \t\t\tif ( ! is_string( $actual ) || ! hash_equals( strtolower( $expected ), strtolower( $actual ) ) ) {
@@ -3297,26 +3852,42 @@ class FF_Updater {
 \t}
 
 \tprivate static function format_status( ?array $manifest ): array {
-\t\t$opts           = self::get_settings();
-\t\t$bundled        = self::default_manifest_url();
-\t\t$remote_version = ( is_array( $manifest ) && ! empty( $manifest['version'] ) ) ? (string) $manifest['version'] : '';
-\t\t$has_update     = '' !== $remote_version && version_compare( $remote_version, ${constPrefix}_VERSION, '>' );
+\t\t$opts             = self::get_settings();
+\t\t$bundled_manifest = self::default_manifest_url();
+\t\t$bundled_repo     = self::default_github_repo();
+\t\t$remote_version   = ( is_array( $manifest ) && ! empty( $manifest['version'] ) ) ? (string) $manifest['version'] : '';
+\t\t$has_update       = '' !== $remote_version && version_compare( $remote_version, ${constPrefix}_VERSION, '>' );
+\t\t$active_source    = ( is_array( $manifest ) && ! empty( $manifest['source'] ) ) ? (string) $manifest['source'] : (string) $opts['source'];
 
 \t\treturn array(
-\t\t\t'enabled'              => ! empty( $opts['enabled'] ),
-\t\t\t'manifest_url'         => (string) $opts['manifest_url'],
-\t\t\t'bundled_manifest_url' => $bundled,
-\t\t\t'auto_filled_default'  => ( '' !== $bundled && (string) $opts['manifest_url'] === $bundled ),
-\t\t\t'verify_sha256'        => ! empty( $opts['verify_sha256'] ),
-\t\t\t'using_constant'       => defined( '${constPrefix}_UPDATE_MANIFEST_URL' ),
-\t\t\t'current_version'      => ${constPrefix}_VERSION,
-\t\t\t'remote_version'       => $remote_version,
-\t\t\t'update_available'     => $has_update,
-\t\t\t'checked_at'           => ( is_array( $manifest ) && ! empty( $manifest['checked_at'] ) ) ? (string) $manifest['checked_at'] : '',
-\t\t\t'last_updated'         => ( is_array( $manifest ) && ! empty( $manifest['last_updated'] ) ) ? (string) $manifest['last_updated'] : '',
-\t\t\t'sha256'               => ( is_array( $manifest ) && ! empty( $manifest['sha256'] ) ) ? (string) $manifest['sha256'] : '',
-\t\t\t'changelog'            => ( is_array( $manifest ) && ! empty( $manifest['changelog'] ) ) ? (string) $manifest['changelog'] : '',
-\t\t\t'error'                => ( is_array( $manifest ) && ! empty( $manifest['error'] ) ) ? (string) $manifest['error'] : '',
+\t\t\t'enabled'                    => ! empty( $opts['enabled'] ),
+\t\t\t'source'                     => (string) $opts['source'],
+\t\t\t'active_source'              => $active_source,
+\t\t\t'fallback_to_secondary'      => ! empty( $opts['fallback_to_secondary'] ),
+\t\t\t'used_fallback'              => is_array( $manifest ) && ! empty( $manifest['used_fallback'] ),
+\t\t\t'primary_error'              => ( is_array( $manifest ) && ! empty( $manifest['primary_error'] ) ) ? (string) $manifest['primary_error'] : '',
+\t\t\t'manifest_url'               => (string) $opts['manifest_url'],
+\t\t\t'bundled_manifest_url'       => $bundled_manifest,
+\t\t\t'auto_filled_default'        => ( '' !== $bundled_manifest && (string) $opts['manifest_url'] === $bundled_manifest ),
+\t\t\t'github_repo'                => (string) $opts['github_repo'],
+\t\t\t'bundled_github_repo'        => $bundled_repo,
+\t\t\t'github_asset_name'          => (string) $opts['github_asset_name'],
+\t\t\t'github_include_prereleases' => ! empty( $opts['github_include_prereleases'] ),
+\t\t\t'has_github_token'           => '' !== self::get_github_token(),
+\t\t\t'github_token_const'         => defined( '${constPrefix}_GITHUB_TOKEN' ),
+\t\t\t'verify_sha256'              => ! empty( $opts['verify_sha256'] ),
+\t\t\t'using_constant'             => defined( '${constPrefix}_UPDATE_MANIFEST_URL' ),
+\t\t\t'using_source_constant'      => defined( '${constPrefix}_UPDATE_SOURCE' ),
+\t\t\t'using_repo_constant'        => defined( '${constPrefix}_GITHUB_REPO' ),
+\t\t\t'current_version'            => ${constPrefix}_VERSION,
+\t\t\t'remote_version'             => $remote_version,
+\t\t\t'update_available'           => $has_update,
+\t\t\t'release_url'                => ( is_array( $manifest ) && ! empty( $manifest['release_url'] ) ) ? (string) $manifest['release_url'] : '',
+\t\t\t'checked_at'                 => ( is_array( $manifest ) && ! empty( $manifest['checked_at'] ) ) ? (string) $manifest['checked_at'] : '',
+\t\t\t'last_updated'               => ( is_array( $manifest ) && ! empty( $manifest['last_updated'] ) ) ? (string) $manifest['last_updated'] : '',
+\t\t\t'sha256'                     => ( is_array( $manifest ) && ! empty( $manifest['sha256'] ) ) ? (string) $manifest['sha256'] : '',
+\t\t\t'changelog'                  => ( is_array( $manifest ) && ! empty( $manifest['changelog'] ) ) ? (string) $manifest['changelog'] : '',
+\t\t\t'error'                      => ( is_array( $manifest ) && ! empty( $manifest['error'] ) ) ? (string) $manifest['error'] : '',
 \t\t);
 \t}
 }
@@ -3381,6 +3952,8 @@ class FF_Updater {
             html: false,
             align: ['wide', 'full'],
             anchor: true,
+            customClassName: true,
+            reusable: true,
             spacing: {
               margin: true,
               padding: true,
@@ -3388,6 +3961,14 @@ class FF_Updater {
             color: {
               background: true,
               text: true,
+            },
+          },
+          example: {
+            attributes: {
+              formId: 0,
+              showTitle: true,
+              showDescription: true,
+              themeStyle: 'inherit',
             },
           },
           textdomain: slug,
@@ -3457,8 +4038,11 @@ class FF_Updater {
           globalMailer: config.mailer,
           globalUpdater: {
             enabled: upd.enabled,
+            source: updateSource,
+            fallbackToSecondary: upd.fallbackToSecondary !== false,
             verifySha256: upd.verifySha256,
             hasManifestUrl: Boolean(upd.manifestUrl),
+            hasGithubRepo: Boolean(safeGithubRepo),
           },
           forms,
         },
@@ -3472,17 +4056,17 @@ class FF_Updater {
   files.push({
     path: `${slug}/readme.txt`,
     language: 'txt',
-    description: 'Standard WordPress.org plugin readme with installation steps, Google Drive auto-updater setup, performance/caching architecture, native wp-admin editors overview, Gutenberg block, Repeater field, Anti-Spam Suite & Mailgun/SMTP setup, compatibility, and changelog.',
+    description: 'Standard WordPress.org plugin readme with installation steps, Google Drive & GitHub Releases auto-updater setup, performance/caching architecture, native wp-admin editors overview, Gutenberg block, Repeater field, Anti-Spam Suite & Mailgun/SMTP setup, compatibility, and changelog.',
     content: `=== ${config.pluginName} ===
 Contributors: ${config.authorName.toLowerCase().replace(/\s+/g, '')}
-Tags: forms, form builder, auto-updates, google drive, performance, gutenberg block, repeater field, anti-spam, turnstile, hcaptcha, akismet, google recaptcha, mailgun, smtp, gravity forms importer, wpforms importer, forminator importer
+Tags: forms, form builder, auto-updates, google drive, github releases, performance, gutenberg block, repeater field, anti-spam, turnstile, hcaptcha, akismet, google recaptcha, mailgun, smtp, gravity forms importer, wpforms importer, forminator importer
 Requires at least: 6.4
 Tested up to: ${config.testedUpTo}
 Requires PHP: ${config.requiresPhp}
 Stable tag: ${config.pluginVersion}
 License: GPLv2 or later
 
-Complete standalone WordPress form builder with native Google Drive auto-updates, a live Block API v3 Gutenberg block, all visual wp-admin editors, 26 field types (including dynamic Repeater rows), multi-page forms, conditional logic, live calculations, entries ledger, privacy-first Anti-Spam Suite (Turnstile, hCaptcha, Math Challenge, Time-Trap, Rate Limiting, Disposable Email & Keyword Filters, Akismet, optional reCAPTCHA v2/v3), global Mailgun & SMTP delivery, webhooks, and native Gravity Forms, WPForms & Forminator importers.
+Complete standalone WordPress form builder with native Google Drive & GitHub Releases auto-updates (with automatic failover), a live Block API v3 Gutenberg block, all visual wp-admin editors, 26 field types (including dynamic Repeater rows), multi-page forms, conditional logic, live calculations, entries ledger, privacy-first Anti-Spam Suite (Turnstile, hCaptcha, Math Challenge, Time-Trap, Rate Limiting, Disposable Email & Keyword Filters, Akismet, optional reCAPTCHA v2/v3), global Mailgun & SMTP delivery, webhooks, and native Gravity Forms, WPForms & Forminator importers.
 
 == Installation ==
 
@@ -3491,12 +4075,24 @@ Complete standalone WordPress form builder with native Google Drive auto-updates
 3. Manage everything directly inside **WordPress Admin -> ${config.pluginName}**: All Forms, Form Builder, Entries, Import / Export, Anti-Spam, Mail & SMTP, and Updates.
 4. Configure Cloudflare Turnstile, hCaptcha, Built-in Math Challenge, Time-Trap, Rate Limiting, Disposable Email Guard, Keyword/Link Filter, Akismet, or optional Google reCAPTCHA in **${config.pluginName} -> Anti-Spam** (or via \`${constPrefix}_TURNSTILE_SITE_KEY\` / \`${constPrefix}_HCAPTCHA_SITE_KEY\` / \`${constPrefix}_RECAPTCHA_SITE_KEY\` constants in \`wp-config.php\`).
 5. Configure Mailgun (US/EU REST API v3) or Custom SMTP (TLS/SSL) in **${config.pluginName} -> Mail & SMTP** or via \`${constPrefix}_MAILGUN_API_KEY\` / \`${constPrefix}_SMTP_PASSWORD\` in \`wp-config.php\`.
-6. Manage Google Drive release updates in **${config.pluginName} -> Updates** (or lock via \`${constPrefix}_UPDATE_MANIFEST_URL\` in \`wp-config.php\`), and toggle WordPress's native **Enable auto-updates** directly on **WordPress Admin -> Plugins**.
+6. Manage Google Drive and GitHub Releases updates (including primary source selection, automatic secondary failover, and optional private GitHub repo tokens) in **${config.pluginName} -> Updates** (or lock via \`${constPrefix}_UPDATE_SOURCE\`, \`${constPrefix}_UPDATE_MANIFEST_URL\`, \`${constPrefix}_GITHUB_REPO\`, and \`${constPrefix}_GITHUB_TOKEN\` in \`wp-config.php\`), and toggle WordPress's native **Enable auto-updates** directly on **WordPress Admin -> Plugins**.
 7. Embed any form using the **${config.pluginName} Form** Gutenberg Block (with live ServerSideRender preview and styling controls) or via \`[${prefix} id="1"]\`.
 
 == Changelog ==
 
 = ${config.pluginVersion} =
+* Added **GitHub Releases** as a native WordPress plugin update source alongside **Google Drive** in \`FF_Updater\` (\`includes/class-ff-updater.php\`), \`FF_Rest_Api\`, and **${config.pluginName} -> Updates**.
+* Added **Primary Source + Automatic Fallback** failover: choose Google Drive or GitHub Releases as your primary feed and automatically fall back to the secondary configured source if the primary check fails.
+* Added support for both public and private GitHub repositories (via masked wp-admin token storage or \`${constPrefix}_GITHUB_TOKEN\` in \`wp-config.php\`), with strict HTTPS GitHub host allowlisting and two-step redirect downloads so Bearer tokens are never sent to CDN hosts.
+* Added native SHA-256 verification for GitHub Releases (reading GitHub's \`asset.digest\` or release-body \`SHA-256:\` footer), optional pre-release opt-in, custom ZIP asset filename matching, and \`wp-config.php\` constants (\`${constPrefix}_UPDATE_SOURCE\`, \`${constPrefix}_GITHUB_REPO\`, \`${constPrefix}_GITHUB_TOKEN\`).
+
+= 1.13.4 =
+* Hardened Gutenberg Block API v3 & theme compatibility across FSE block themes (Twenty Twenty-Four, Twenty Twenty-Five, Ollie, Frost), Master themes (Astra, Kadence, GeneratePress, Blocksy), Classic/WooCommerce themes (OceanWP, Storefront, Avada), and Page Builders (Elementor, Divi, Bricks).
+* Registered frontend assets at \`init\` priority 5 (before block registration) so iframed Block Editor & Full Site Editor templates always load form CSS, added native \`customClassName\`, \`anchor\`, \`margin\`, \`padding\`, \`reusable\` (Synced Patterns), and Block Inserter \`example\` metadata, switched \`ServerSideRender\` to \`POST\` with graceful error/empty fallback cards, added attribute type coercion in \`rest_pre_dispatch\`, and added a least-privilege \`/wp-json/${slug}/v1/forms/picker\` (\`edit_posts\`) route so Editors and Authors can insert forms without 403 errors.
+* Upgraded frontend CSS with scoped theme-reset isolation (protecting inputs, selects, textareas, checkboxes, radios, labels, headings, and buttons against aggressive theme resets), flex/grid \`min-width: 0\` and \`alignwide\`/\`alignfull\` wrapper safety, and CSS container queries (\`container-type: inline-size\`) that stack columns cleanly inside narrow sidebars, columns, and modals.
+* Added unique per-instance DOM field IDs for Synced Patterns and multi-form pages, single-emission \`FormaForgeRuntime\` localization, \`window.FormaForge.init()\`, and a lightweight \`MutationObserver\` so forms mounted dynamically inside Elementor/Divi/Kadence popups, tabs, accordions, and off-canvas drawers initialize automatically.
+
+= 1.13.3 =
 * Fixed a WordPress Block Editor \`ServerSideRender\` compatibility error (\`Invalid attribute: bcConditionId is not a valid property of Object\`) when third-party block extension plugins (such as BlockCraft or conditional visibility plugins) inject client-only attributes onto all blocks. Added a scoped \`rest_pre_dispatch\` allowlist guard for \`/wp/v2/block-renderer/${slug}/form\` that strips unregistered attributes before REST schema validation while preserving third-party block attributes on the editor and frontend, and enabled \`skipBlockSupportAttributes\` on the editor preview.
 
 = 1.13.2 =

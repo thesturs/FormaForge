@@ -2129,19 +2129,79 @@ export function generateWpAdminAppJs(
     return { ok: true, url: canonical, converted: canonical !== trimmed };
   }
 
+  function normalizeGitHubRepo(raw) {
+    var trimmed = String(raw || '').trim();
+    if (!trimmed) {
+      return { ok: true, repo: '', converted: false };
+    }
+    var candidate = trimmed;
+    var sshMatch = candidate.match(/^git@github\\.com:([^/]+)\\/([^/]+?)(?:\\.git)?$/i);
+    if (sshMatch) {
+      candidate = sshMatch[1] + '/' + sshMatch[2];
+    } else if (/^https?:\\/\\//i.test(candidate)) {
+      var parsed;
+      try {
+        parsed = new URL(candidate);
+      } catch (e) {
+        return { ok: false, error: 'Enter a valid GitHub repository (owner/repo or https://github.com/owner/repo).' };
+      }
+      if (parsed.protocol !== 'https:') {
+        return { ok: false, error: 'GitHub repository URL must use HTTPS.' };
+      }
+      var host = parsed.hostname.toLowerCase();
+      var segs = parsed.pathname.split('/').filter(Boolean);
+      if (host === 'api.github.com') {
+        if (segs.length < 3 || segs[0] !== 'repos') {
+          return { ok: false, error: 'GitHub API URL must follow https://api.github.com/repos/owner/repo.' };
+        }
+        candidate = segs[1] + '/' + segs[2];
+      } else if (host === 'github.com' || host === 'www.github.com') {
+        if (segs.length < 2) {
+          return { ok: false, error: 'Include both owner and repository name (e.g. your-org/${slug}).' };
+        }
+        candidate = segs[0] + '/' + segs[1];
+      } else {
+        return { ok: false, error: 'Only github.com repository URLs are supported.' };
+      }
+    } else {
+      candidate = candidate.replace(/^\\/+|\\/+$/g, '');
+    }
+    candidate = candidate.replace(/\\.git$/i, '');
+    var parts = candidate.split('/').filter(Boolean);
+    if (parts.length !== 2) {
+      return { ok: false, error: 'Format must be owner/repo (for example: acme-web/${slug}).' };
+    }
+    if (
+      !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(parts[0]) ||
+      !/^[A-Za-z0-9._-]{1,100}$/.test(parts[1]) ||
+      parts[1] === '.' ||
+      parts[1] === '..'
+    ) {
+      return { ok: false, error: 'Repository owner or name contains unsupported characters.' };
+    }
+    var canonical = parts[0] + '/' + parts[1];
+    return { ok: true, repo: canonical, converted: canonical !== trimmed };
+  }
+
   function renderUpdatesView() {
     var u = state.updater;
-    if (!u) return el('p', { className: 'ffa-muted', text: 'Loading Google Drive update settings...' });
+    if (!u) return el('p', { className: 'ffa-muted', text: 'Loading plugin update settings...' });
+
+    var primarySource = u.source === 'github' ? 'github' : 'google_drive';
+    var primaryLabel = primarySource === 'github' ? 'GitHub Releases' : 'Google Drive';
+    var secondaryLabel = primarySource === 'github' ? 'Google Drive' : 'GitHub Releases';
+    var activeLabel = u.active_source === 'github' ? 'GitHub Releases' : 'Google Drive';
+    var hasAnyConfigured = Boolean(u.manifest_url) || Boolean(u.github_repo);
 
     var statusText = u.error
       ? 'Check error: ' + u.error
       : u.update_available
-        ? 'Update available: v' + u.remote_version + ' (installed v' + (u.current_version || PLUGIN_VERSION) + ')'
+        ? 'Update available: v' + u.remote_version + ' via ' + activeLabel + (u.used_fallback ? ' (fallback)' : '') + ' (installed v' + (u.current_version || PLUGIN_VERSION) + ')'
         : u.remote_version
-          ? 'Up to date (installed v' + (u.current_version || PLUGIN_VERSION) + ' · latest v' + u.remote_version + ')'
-          : u.manifest_url
-            ? 'Ready — click "Check for Updates Now" to query your Google Drive manifest.'
-            : 'No Google Drive manifest URL configured yet. Publish a release from FormaForge Studio to generate one.';
+          ? 'Up to date via ' + activeLabel + (u.used_fallback ? ' (fallback)' : '') + ' (installed v' + (u.current_version || PLUGIN_VERSION) + ' · latest v' + u.remote_version + ')'
+          : hasAnyConfigured
+            ? 'Ready — click "Check for Updates Now" to query ' + primaryLabel + (u.fallback_to_secondary ? ' (with ' + secondaryLabel + ' fallback).' : '.')
+            : 'No update feed configured yet. Add a Google Drive manifest URL or GitHub repository below.';
 
     function applyNormalizedManifest(rawVal) {
       var res = normalizeDriveUrl(rawVal);
@@ -2156,10 +2216,23 @@ export function generateWpAdminAppJs(
       return true;
     }
 
+    function applyNormalizedRepo(rawVal) {
+      var res = normalizeGitHubRepo(rawVal);
+      if (!res.ok) {
+        setNotice('error', res.error);
+        return false;
+      }
+      u.github_repo = res.repo;
+      if (res.converted) {
+        setNotice('success', 'Normalized GitHub repository to ' + res.repo + '.');
+      }
+      return true;
+    }
+
     return el('div', { className: 'ffa-stack' }, [
       el('div', { className: 'ffa-card ffa-stack' }, [
         el('div', { className: 'ffa-canvas-head' }, [
-          el('h3', { text: 'Google Drive Release Feed & Auto-Updates' }),
+          el('h3', { text: 'Plugin Release Feeds & Auto-Updates (Google Drive & GitHub Releases)' }),
           el('a', {
             href: PLUGINS_URL,
             className: 'button button-small',
@@ -2168,86 +2241,252 @@ export function generateWpAdminAppJs(
         ]),
         el('p', {
           className: 'ffa-muted',
-          text: 'Connects WordPress to your FormaForge Google Drive release manifest. Paste any standard Google Drive share link to auto-convert it to a direct download HTTPS URL.',
+          text: 'Choose Google Drive or GitHub Releases as your primary update source, and optionally enable automatic failover to the secondary source if the primary check fails.',
         }),
-        u.using_constant
+        u.using_source_constant || u.using_constant || u.using_repo_constant || u.github_token_const
           ? el('div', {
               className: 'ffa-rule-box',
-              text: 'Manifest URL is locked via wp-config.php constant (${constPrefix}_UPDATE_MANIFEST_URL).',
+              text: 'One or more updater settings are locked via wp-config.php constants (${constPrefix}_UPDATE_SOURCE, ${constPrefix}_UPDATE_MANIFEST_URL, ${constPrefix}_GITHUB_REPO, or ${constPrefix}_GITHUB_TOKEN).',
             })
           : null,
         el('div', { className: 'ffa-rule-box' }, [
           el('dl', { className: 'ffa-dl' }, [
             el('dt', { text: 'Installed Version' }),
             el('dd', { className: 'ffa-mono', text: 'v' + (u.current_version || PLUGIN_VERSION) }),
+            el('dt', { text: 'Primary / Active Feed' }),
+            el('dd', {
+              text: primaryLabel + (u.used_fallback ? ' -> Failover active: ' + activeLabel : ' (Active: ' + activeLabel + ')'),
+            }),
             el('dt', { text: 'Feed Status' }),
             el('dd', { text: statusText }),
+            u.used_fallback && u.primary_error ? el('dt', { text: 'Primary Check Error' }) : null,
+            u.used_fallback && u.primary_error ? el('dd', { text: u.primary_error }) : null,
             el('dt', { text: 'Last Checked' }),
             el('dd', { className: 'ffa-mono', text: u.checked_at || 'Not checked yet' }),
             u.sha256 ? el('dt', { text: 'Release SHA-256' }) : null,
             u.sha256 ? el('dd', { className: 'ffa-mono', text: u.sha256 }) : null,
           ]),
         ]),
-        el('div', { className: 'ffa-field-group' }, [
-          el('div', { className: 'ffa-canvas-head' }, [
-            el('label', {
-              className: 'ffa-label',
-              for: 'ffa-updater-manifest-url',
-              text: 'Google Drive Update Manifest URL (HTTPS)',
-            }),
-            !u.using_constant &&
-            u.bundled_manifest_url &&
-            u.manifest_url !== u.bundled_manifest_url
-              ? el('button', {
-                  type: 'button',
-                  className: 'button button-link',
-                  text: 'Restore Bundled URL',
-                  onClick: function () {
-                    u.manifest_url = u.bundled_manifest_url;
-                    setNotice(
-                      'success',
-                      'Restored bundled Google Drive manifest URL. Click Save Update Settings to persist.'
-                    );
-                  },
-                })
-              : null,
+
+        el('div', { className: 'ffa-row' }, [
+          el('div', { className: 'ffa-field-group', style: { flex: '1', minWidth: '240px' } }, [
+            el('label', { className: 'ffa-label', for: 'ffa-updater-source', text: 'Primary Update Source' }),
+            el(
+              'select',
+              {
+                id: 'ffa-updater-source',
+                className: 'ffa-input',
+                value: primarySource,
+                disabled: Boolean(u.using_source_constant),
+                onChange: function (e) {
+                  u.source = e.target.value === 'github' ? 'github' : 'google_drive';
+                  render();
+                },
+              },
+              [
+                el('option', { value: 'google_drive', text: 'Google Drive Manifest' }),
+                el('option', { value: 'github', text: 'GitHub Releases' }),
+              ]
+            ),
           ]),
-          el('input', {
-            id: 'ffa-updater-manifest-url',
-            type: 'url',
-            className: 'ffa-input ffa-mono',
-            value: u.manifest_url || '',
-            disabled: Boolean(u.using_constant),
-            placeholder: 'https://drive.google.com/file/d/.../view?usp=sharing',
-            onInput: function (e) {
-              u.manifest_url = e.target.value;
-            },
-            onPaste: function (e) {
-              if (u.using_constant) return;
-              var pasted =
-                e.clipboardData && e.clipboardData.getData
-                  ? e.clipboardData.getData('text')
-                  : '';
-              if (pasted) {
-                e.preventDefault();
-                applyNormalizedManifest(pasted);
+          el('div', { className: 'ffa-field-group', style: { flex: '1', minWidth: '240px', alignSelf: 'flex-end' } }, [
+            labeledCheckbox(
+              'Automatically fall back to ' + secondaryLabel + ' if ' + primaryLabel + ' fails',
+              Boolean(u.fallback_to_secondary),
+              function (c) {
+                u.fallback_to_secondary = c;
+                render();
               }
-            },
-            onBlur: function (e) {
-              if (u.using_constant) return;
-              var val = String(e.target.value || '').trim();
-              if (!val) return;
-              var res = normalizeDriveUrl(val);
-              if (res.ok && res.converted) {
-                u.manifest_url = res.url;
-                setNotice(
-                  'success',
-                  'Converted Google Drive share link to direct download URL.'
-                );
-              }
-            },
-          }),
+            ),
+          ]),
         ]),
+
+        /* Google Drive Section */
+        el('div', { className: 'ffa-rule-box ffa-stack' }, [
+          el('strong', {
+            text: 'Google Drive Feed' + (primarySource === 'google_drive' ? ' (Primary)' : u.fallback_to_secondary ? ' (Fallback)' : ' (Standby)'),
+          }),
+          el('div', { className: 'ffa-field-group' }, [
+            el('div', { className: 'ffa-canvas-head' }, [
+              el('label', {
+                className: 'ffa-label',
+                for: 'ffa-updater-manifest-url',
+                text: 'Google Drive Update Manifest URL (HTTPS)',
+              }),
+              !u.using_constant &&
+              u.bundled_manifest_url &&
+              u.manifest_url !== u.bundled_manifest_url
+                ? el('button', {
+                    type: 'button',
+                    className: 'button button-link',
+                    text: 'Restore Bundled URL',
+                    onClick: function () {
+                      u.manifest_url = u.bundled_manifest_url;
+                      setNotice(
+                        'success',
+                        'Restored bundled Google Drive manifest URL. Click Save Update Settings to persist.'
+                      );
+                    },
+                  })
+                : null,
+            ]),
+            el('input', {
+              id: 'ffa-updater-manifest-url',
+              type: 'url',
+              className: 'ffa-input ffa-mono',
+              value: u.manifest_url || '',
+              disabled: Boolean(u.using_constant),
+              placeholder: 'https://drive.google.com/file/d/.../view?usp=sharing',
+              onInput: function (e) {
+                u.manifest_url = e.target.value;
+              },
+              onPaste: function (e) {
+                if (u.using_constant) return;
+                var pasted =
+                  e.clipboardData && e.clipboardData.getData
+                    ? e.clipboardData.getData('text')
+                    : '';
+                if (pasted) {
+                  e.preventDefault();
+                  applyNormalizedManifest(pasted);
+                }
+              },
+              onBlur: function (e) {
+                if (u.using_constant) return;
+                var val = String(e.target.value || '').trim();
+                if (!val) return;
+                var res = normalizeDriveUrl(val);
+                if (res.ok && res.converted) {
+                  u.manifest_url = res.url;
+                  setNotice(
+                    'success',
+                    'Converted Google Drive share link to direct download URL.'
+                  );
+                }
+              },
+            }),
+          ]),
+        ]),
+
+        /* GitHub Releases Section */
+        el('div', { className: 'ffa-rule-box ffa-stack' }, [
+          el('strong', {
+            text: 'GitHub Releases Feed' + (primarySource === 'github' ? ' (Primary)' : u.fallback_to_secondary ? ' (Fallback)' : ' (Standby)'),
+          }),
+          el('div', { className: 'ffa-row' }, [
+            el('div', { className: 'ffa-field-group', style: { flex: '1.4', minWidth: '240px' } }, [
+              el('div', { className: 'ffa-canvas-head' }, [
+                el('label', {
+                  className: 'ffa-label',
+                  for: 'ffa-updater-github-repo',
+                  text: 'GitHub Repository (owner/repo or URL)',
+                }),
+                !u.using_repo_constant &&
+                u.bundled_github_repo &&
+                u.github_repo !== u.bundled_github_repo
+                  ? el('button', {
+                      type: 'button',
+                      className: 'button button-link',
+                      text: 'Restore Bundled Repo',
+                      onClick: function () {
+                        u.github_repo = u.bundled_github_repo;
+                        setNotice(
+                          'success',
+                          'Restored bundled GitHub repository. Click Save Update Settings to persist.'
+                        );
+                      },
+                    })
+                  : null,
+              ]),
+              el('input', {
+                id: 'ffa-updater-github-repo',
+                type: 'text',
+                className: 'ffa-input ffa-mono',
+                value: u.github_repo || '',
+                disabled: Boolean(u.using_repo_constant),
+                placeholder: 'your-org/${slug}',
+                onInput: function (e) {
+                  u.github_repo = e.target.value;
+                },
+                onPaste: function (e) {
+                  if (u.using_repo_constant) return;
+                  var pasted =
+                    e.clipboardData && e.clipboardData.getData
+                      ? e.clipboardData.getData('text')
+                      : '';
+                  if (pasted) {
+                    e.preventDefault();
+                    applyNormalizedRepo(pasted);
+                  }
+                },
+                onBlur: function (e) {
+                  if (u.using_repo_constant) return;
+                  var val = String(e.target.value || '').trim();
+                  if (!val) return;
+                  var res = normalizeGitHubRepo(val);
+                  if (res.ok && res.converted) {
+                    u.github_repo = res.repo;
+                    setNotice('success', 'Normalized GitHub repository to ' + res.repo + '.');
+                  }
+                },
+              }),
+            ]),
+            el('div', { className: 'ffa-field-group', style: { flex: '1', minWidth: '200px' } }, [
+              el('label', {
+                className: 'ffa-label',
+                for: 'ffa-updater-github-asset',
+                text: 'Release ZIP Asset Name (Optional)',
+              }),
+              el('input', {
+                id: 'ffa-updater-github-asset',
+                type: 'text',
+                className: 'ffa-input ffa-mono',
+                value: u.github_asset_name || '',
+                placeholder: '${slug}.zip (auto-detect)',
+                onInput: function (e) {
+                  u.github_asset_name = e.target.value;
+                },
+              }),
+            ]),
+          ]),
+          el('div', { className: 'ffa-row' }, [
+            el('div', { className: 'ffa-field-group', style: { flex: '1.4', minWidth: '240px' } }, [
+              el('label', {
+                className: 'ffa-label',
+                for: 'ffa-updater-github-token',
+                text: 'Private Repo Token (Optional — leave blank for public repos)',
+              }),
+              el('input', {
+                id: 'ffa-updater-github-token',
+                type: 'password',
+                className: 'ffa-input ffa-mono',
+                value: u._github_token_draft || '',
+                disabled: Boolean(u.github_token_const),
+                placeholder: u.github_token_const
+                  ? 'Locked via ${constPrefix}_GITHUB_TOKEN'
+                  : u.has_github_token
+                    ? 'Token saved (enter a new token to replace)'
+                    : 'github_pat_... (Contents: Read-only)',
+                onInput: function (e) {
+                  u._github_token_draft = e.target.value;
+                  u._clear_github_token = false;
+                },
+              }),
+              u.has_github_token && !u.github_token_const
+                ? labeledCheckbox('Clear saved private repository token on save', Boolean(u._clear_github_token), function (c) {
+                    u._clear_github_token = c;
+                    if (c) u._github_token_draft = '';
+                  })
+                : null,
+            ]),
+            el('div', { className: 'ffa-field-group', style: { flex: '1', minWidth: '200px', alignSelf: 'flex-end' } }, [
+              labeledCheckbox('Include GitHub pre-releases', Boolean(u.github_include_prereleases), function (c) {
+                u.github_include_prereleases = c;
+              }),
+            ]),
+          ]),
+        ]),
+
         el('div', { className: 'ffa-row' }, [
           labeledCheckbox('Enable automatic update checks (6-hour transient cache)', Boolean(u.enabled), function (c) { u.enabled = c; }),
           labeledCheckbox('Require SHA-256 checksum verification before installing updates', Boolean(u.verify_sha256), function (c) { u.verify_sha256 = c; }),
@@ -2261,20 +2500,34 @@ export function generateWpAdminAppJs(
               if (!u.using_constant && !applyNormalizedManifest(u.manifest_url || '')) {
                 return;
               }
+              if (!u.using_repo_constant && !applyNormalizedRepo(u.github_repo || '')) {
+                return;
+              }
+              var payload = {
+                enabled: Boolean(u.enabled),
+                source: u.source === 'github' ? 'github' : 'google_drive',
+                fallback_to_secondary: Boolean(u.fallback_to_secondary),
+                manifest_url: u.manifest_url || '',
+                github_repo: u.github_repo || '',
+                github_asset_name: u.github_asset_name || '',
+                github_include_prereleases: Boolean(u.github_include_prereleases),
+                verify_sha256: Boolean(u.verify_sha256),
+              };
+              if (!u.github_token_const && u._clear_github_token) {
+                payload.clear_github_token = true;
+              } else if (!u.github_token_const && u._github_token_draft) {
+                payload.github_token = String(u._github_token_draft).trim();
+              }
               api('/settings/updater', {
                 method: 'POST',
-                body: {
-                  enabled: Boolean(u.enabled),
-                  manifest_url: u.manifest_url || '',
-                  verify_sha256: Boolean(u.verify_sha256),
-                },
+                body: payload,
               })
                 .then(function (saved) {
                   state.updater = saved;
                   setNotice(
                     'success',
-                    saved.converted
-                      ? 'Converted Google Drive share link and saved plugin update settings.'
+                    saved.converted || saved.github_converted
+                      ? 'Normalized feed settings and saved plugin updater configuration.'
                       : 'Plugin update settings saved.'
                   );
                 })
@@ -2285,19 +2538,20 @@ export function generateWpAdminAppJs(
             type: 'button',
             className: 'button',
             disabled: !CAN_UPDATE_PLUGINS || state.checkingUpdates,
-            text: state.checkingUpdates ? 'Checking Google Drive...' : 'Check for Updates Now',
+            text: state.checkingUpdates ? 'Checking for Updates...' : 'Check for Updates Now',
             onClick: function () {
               state.checkingUpdates = true;
               render();
               api('/updater/check', { method: 'POST' })
                 .then(function (res) {
                   state.updater = res;
+                  var srcName = res.active_source === 'github' ? 'GitHub Releases' : 'Google Drive';
                   if (res.error) {
                     setNotice('error', 'Update check failed: ' + res.error);
                   } else if (res.update_available) {
-                    setNotice('success', 'Version ' + res.remote_version + ' is available. Open Plugins -> Installed Plugins to update.');
+                    setNotice('success', 'Version ' + res.remote_version + ' is available via ' + srcName + (res.used_fallback ? ' (automatic fallback)' : '') + '. Open Plugins -> Installed Plugins to update.');
                   } else {
-                    setNotice('success', 'Checked Google Drive manifest: you are running the latest version (v' + (res.current_version || PLUGIN_VERSION) + ').');
+                    setNotice('success', 'Checked ' + srcName + (res.used_fallback ? ' (automatic fallback)' : '') + ': you are running the latest version (v' + (res.current_version || PLUGIN_VERSION) + ').');
                   }
                 })
                 .catch(function (err) { setNotice('error', err.message); })
@@ -2311,7 +2565,7 @@ export function generateWpAdminAppJs(
       ]),
       u.changelog
         ? el('div', { className: 'ffa-card ffa-stack' }, [
-            el('h3', { text: 'Latest Remote Release Notes (' + (u.remote_version ? 'v' + u.remote_version : 'Manifest') + ')' }),
+            el('h3', { text: 'Latest Remote Release Notes (' + (u.remote_version ? 'v' + u.remote_version : 'Release') + ')' }),
             el('p', { text: u.changelog }),
           ])
         : null,

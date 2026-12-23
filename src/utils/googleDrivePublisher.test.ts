@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ARCHIVED_SUBFOLDER_NAME,
+  archiveOlderPluginVersions,
   buildDriveDownloadUrl,
   buildDriveFileViewUrl,
   buildDriveFolderViewUrl,
@@ -8,11 +10,16 @@ import {
   buildMultipartRelatedBody,
   buildUpdateManifest,
   computeSha256Hex,
+  DRIVE_FOLDER_MIME,
   extractDriveFileId,
+  getOlderVersionedZipsToArchive,
   getReleaseFileNames,
+  inspectDriveReleaseFolder,
   isValidSemver,
+  isVersionedPluginZip,
   normalizeDriveManifestUrl,
   sanitizePluginSlug,
+  type DriveFileSummary,
 } from './googleDrivePublisher';
 import { DEFAULT_PLUGIN_CONFIG } from './seedData';
 
@@ -218,4 +225,237 @@ test('buildMultipartRelatedBody formats RFC-compliant Drive upload multipart pay
   assert.ok(text.includes('"name":"formaforge-update-manifest.json"'));
   assert.ok(text.includes('Content-Type: application/json\r\n\r\n{"version":"1.13.3"}'));
   assert.ok(text.endsWith('\r\n--test_boundary_123--'));
+});
+
+test('isVersionedPluginZip matches versioned plugin archives and excludes stable/manifest/unrelated files', () => {
+  assert.equal(isVersionedPluginZip('formaforge-v1.13.2.zip', 'formaforge'), true);
+  assert.equal(isVersionedPluginZip('formaforge-1.13.2.zip', 'formaforge'), true);
+  assert.equal(isVersionedPluginZip('formaforge-v2.0.0-beta.1.zip', 'formaforge'), true);
+  assert.equal(isVersionedPluginZip('FORMAFORGE-V1.9.0.ZIP', 'FormaForge'), true);
+
+  assert.equal(isVersionedPluginZip('formaforge.zip', 'formaforge'), false);
+  assert.equal(isVersionedPluginZip('formaforge-update-manifest.json', 'formaforge'), false);
+  assert.equal(isVersionedPluginZip('other-plugin-v1.0.0.zip', 'formaforge'), false);
+  assert.equal(isVersionedPluginZip('formaforge-v1.13.zip', 'formaforge'), false);
+  assert.equal(isVersionedPluginZip('formaforge-backup.zip', 'formaforge'), false);
+});
+
+test('getOlderVersionedZipsToArchive returns only older root versioned ZIPs and skips current release and folders', () => {
+  const rootFiles: DriveFileSummary[] = [
+    { id: '1', name: 'formaforge-update-manifest.json', mimeType: 'application/json' },
+    { id: '2', name: 'formaforge.zip', mimeType: 'application/zip' },
+    { id: '3', name: 'formaforge-v1.13.3.zip', mimeType: 'application/zip' },
+    { id: '4', name: 'formaforge-1.13.3.zip', mimeType: 'application/zip' },
+    { id: '5', name: 'formaforge-v1.13.2.zip', mimeType: 'application/zip' },
+    { id: '6', name: 'formaforge-1.12.0.zip', mimeType: 'application/zip' },
+    { id: '7', name: 'formaforge-v1.10.0.zip', mimeType: DRIVE_FOLDER_MIME },
+    { id: '8', name: 'notes-v1.0.0.zip', mimeType: 'application/zip' },
+  ];
+
+  const toArchive = getOlderVersionedZipsToArchive(rootFiles, 'formaforge', '1.13.3');
+  assert.deepEqual(
+    toArchive.map((f) => f.id),
+    ['5', '6']
+  );
+});
+
+test('inspectDriveReleaseFolder partitions root files and inspects Archived subfolder', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+
+    if (calls.length === 1) {
+      return new Response(
+        JSON.stringify({
+          files: [
+            { id: 'manifest_1', name: 'formaforge-update-manifest.json', mimeType: 'application/json' },
+            { id: 'latest_1', name: 'formaforge.zip', mimeType: 'application/zip' },
+            { id: 'ver_old', name: 'formaforge-v1.13.2.zip', mimeType: 'application/zip' },
+            { id: 'ver_curr', name: 'formaforge-v1.13.3.zip', mimeType: 'application/zip' },
+            { id: 'archived_dir', name: ARCHIVED_SUBFOLDER_NAME, mimeType: DRIVE_FOLDER_MIME },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        files: [
+          {
+            id: 'arc_1',
+            name: 'formaforge-v1.13.1.zip',
+            mimeType: 'application/zip',
+            size: '104857',
+            modifiedTime: '2026-12-20T10:00:00.000Z',
+          },
+          { id: 'nested_dir', name: 'Old', mimeType: DRIVE_FOLDER_MIME },
+          { id: 'readme_txt', name: 'readme.txt', mimeType: 'text/plain' },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const result = await inspectDriveReleaseFolder('tok_123', 'root_folder', 'formaforge');
+    assert.equal(calls.length, 2);
+    assert.ok(new URL(calls[0]).searchParams.get('q')?.includes("'root_folder' in parents"));
+    assert.ok(new URL(calls[1]).searchParams.get('q')?.includes("'archived_dir' in parents"));
+    assert.equal(result.manifestFile?.id, 'manifest_1');
+    assert.equal(result.latestZipFile?.id, 'latest_1');
+    assert.deepEqual(
+      result.rootVersionedFiles.map((f) => f.id),
+      ['ver_old', 'ver_curr']
+    );
+    assert.equal(result.archivedFolder?.id, 'archived_dir');
+    assert.deepEqual(
+      result.archivedFiles.map((f) => f.id),
+      ['arc_1']
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('archiveOlderPluginVersions skips folder creation when no files need moving', async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCount = 0;
+
+  globalThis.fetch = (async () => {
+    fetchCount += 1;
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const res = await archiveOlderPluginVersions({
+      accessToken: 'tok_123',
+      rootFolderId: 'root_1',
+      filesToMove: [],
+    });
+    assert.equal(fetchCount, 0);
+    assert.equal(res.archivedFolder, null);
+    assert.deepEqual(res.movedFiles, []);
+    assert.deepEqual(res.skippedFiles, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('archiveOlderPluginVersions creates Archived folder when absent, moves files, and skips 403 items gracefully', async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: Array<{ url: string; method: string; body?: string }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method || 'GET';
+    const body = typeof init?.body === 'string' ? init.body : undefined;
+    requests.push({ url, method, body });
+
+    // 1. Query for existing Archived folder -> none
+    if (method === 'GET') {
+      return new Response(JSON.stringify({ files: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    // 2. Create Archived subfolder
+    if (method === 'POST') {
+      return new Response(
+        JSON.stringify({
+          id: 'archived_new',
+          name: ARCHIVED_SUBFOLDER_NAME,
+          mimeType: DRIVE_FOLDER_MIME,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // 3. PATCH moves: first succeeds, second returns 403 (externally uploaded file)
+    if (method === 'PATCH' && url.includes('/files/old_1?')) {
+      return new Response(
+        JSON.stringify({ id: 'old_1', name: 'formaforge-v1.13.1.zip', mimeType: 'application/zip' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({ error: { message: 'Insufficient File Permissions' } }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const res = await archiveOlderPluginVersions({
+      accessToken: 'tok_123',
+      rootFolderId: 'root_1',
+      filesToMove: [
+        { id: 'old_1', name: 'formaforge-v1.13.1.zip', mimeType: 'application/zip' },
+        { id: 'old_2', name: 'formaforge-v1.13.0.zip', mimeType: 'application/zip' },
+      ],
+    });
+
+    assert.equal(res.archivedFolder?.id, 'archived_new');
+    assert.deepEqual(
+      res.movedFiles.map((f) => f.id),
+      ['old_1']
+    );
+    assert.equal(res.skippedFiles.length, 1);
+    assert.equal(res.skippedFiles[0].file.id, 'old_2');
+    assert.match(res.skippedFiles[0].reason, /Insufficient File Permissions/);
+
+    const createReq = requests.find((r) => r.method === 'POST');
+    assert.ok(createReq);
+    assert.deepEqual(JSON.parse(createReq.body || '{}'), {
+      name: ARCHIVED_SUBFOLDER_NAME,
+      mimeType: DRIVE_FOLDER_MIME,
+      parents: ['root_1'],
+    });
+
+    const patchReqs = requests.filter((r) => r.method === 'PATCH');
+    assert.equal(patchReqs.length, 2);
+    assert.ok(patchReqs[0].url.includes('addParents=archived_new'));
+    assert.ok(patchReqs[0].url.includes('removeParents=root_1'));
+    assert.ok(patchReqs[0].url.includes('supportsAllDrives=true'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('archiveOlderPluginVersions reuses existing Archived folder without extra lookup or create calls', async () => {
+  const originalFetch = globalThis.fetch;
+  const methods: string[] = [];
+
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    methods.push(init?.method || 'GET');
+    return new Response(
+      JSON.stringify({ id: 'old_3', name: 'formaforge-v1.12.9.zip', mimeType: 'application/zip' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const res = await archiveOlderPluginVersions({
+      accessToken: 'tok_123',
+      rootFolderId: 'root_1',
+      existingArchivedFolder: {
+        id: 'archived_existing',
+        name: ARCHIVED_SUBFOLDER_NAME,
+        mimeType: DRIVE_FOLDER_MIME,
+      },
+      filesToMove: [
+        { id: 'old_3', name: 'formaforge-v1.12.9.zip', mimeType: 'application/zip' },
+      ],
+    });
+    assert.deepEqual(methods, ['PATCH']);
+    assert.equal(res.archivedFolder?.id, 'archived_existing');
+    assert.equal(res.movedFiles.length, 1);
+    assert.equal(res.skippedFiles.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

@@ -210,7 +210,12 @@ export function PluginPackageView({
               Generates a complete, zero-build WordPress {config.testedUpTo} plugin ZIP containing the full interactive wp-admin Form Builder, all 26 field types (including dynamic Repeater rows), 6 Preset Form Themes, Floating Inside &amp; Floating on Border labels, Entries Ledger, Gravity Forms/WPForms/Forminator importers, Anti-Spam Suite (Turnstile, hCaptcha, Math Challenge, Time-Trap, Rate Limiting, Disposable Email Guard, Keyword Filter, Akismet &amp; optional reCAPTCHA), Mailgun/SMTP settings, Gutenberg Block API v3, and authenticated REST API.
             </p>
             <p className="mt-2 text-xs text-slate-500 tabular-nums">
-              Plugin v{config.pluginVersion} · Tested up to WordPress {config.testedUpTo} · Requires PHP {config.requiresPhp}+ · {fileCount} generated files
+              Plugin v{config.pluginVersion} · Tested up to WordPress {config.testedUpTo} · Requires PHP {config.requiresPhp}+ · {fileCount} generated files · Updater:{' '}
+              {config.updater.enabled
+                ? `${config.updater.source === 'github' ? 'GitHub Releases' : 'Google Drive'}${
+                    config.updater.fallbackToSecondary !== false ? ' + Auto-Fallback' : ''
+                  }`
+                : 'Disabled'}
             </p>
           </div>
 
@@ -223,7 +228,7 @@ export function PluginPackageView({
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                 >
                   <CloudUpload className="h-4 w-4 text-blue-600" aria-hidden="true" />
-                  <span>Drive &amp; Auto-Updates</span>
+                  <span>Releases &amp; Auto-Updates</span>
                 </button>
               )}
               <button

@@ -10,7 +10,7 @@ import {
 } from './wpFrontendRuntimeGenerator';
 import { DEFAULT_PLUGIN_CONFIG, SEED_FORMS } from './seedData';
 
-test('generates complete WordPress 6.8+ v1.13.3 plugin file set with Gutenberg ServerSideRender third-party attribute guard, FF_Updater Google Drive auto-updater, strict 10-128 char Drive link normalizer, blank-option upgrade backfill, FF_Cache object caching, composite SQL indexes, deferred minified assets, Anti-Spam suite, disabled-by-default reCAPTCHA, 6 preset themes, floating labels, native wp-admin SPA, Repeater field, Block API v3 Gutenberg block, REST CRUD, and importers', () => {
+test('generates complete WordPress 6.8+ v1.13.5 plugin file set with dual-source Google Drive & GitHub Releases auto-updater + automatic failover, universal theme/Master theme/FSE block hardening, Gutenberg ServerSideRender third-party attribute guard & type coercion, /forms/picker edit_posts endpoint, unique multi-instance DOM IDs, container queries, MutationObserver modal/tab init, FF_Cache object caching, composite SQL indexes, deferred minified assets, Anti-Spam suite, 6 preset themes, floating labels, native wp-admin SPA, Repeater field, Block API v3 Gutenberg block, REST CRUD, and importers', () => {
   const files = generateWordPressPluginFiles(DEFAULT_PLUGIN_CONFIG, SEED_FORMS);
   const paths = files.map((f) => f.path);
 
@@ -42,7 +42,7 @@ test('generates complete WordPress 6.8+ v1.13.3 plugin file set with Gutenberg S
 
   const mainPhp = files.find((f) => f.path === 'formaforge/formaforge.php')!;
   assert.ok(mainPhp.content.includes(`Tested up to:      ${DEFAULT_PLUGIN_CONFIG.testedUpTo}`));
-  assert.ok(mainPhp.content.includes(`Version:           1.13.3`));
+  assert.ok(mainPhp.content.includes(`Version:           1.13.5`));
   assert.ok(mainPhp.content.includes('Update URI:        https://drive.google.com/formaforge-updates'));
   assert.ok(mainPhp.content.includes('FORMAFORGE_PLUGIN_BASENAME'));
   assert.ok(mainPhp.content.includes('class-ff-cache.php'));
@@ -54,7 +54,8 @@ test('generates complete WordPress 6.8+ v1.13.3 plugin file set with Gutenberg S
   assert.ok(mainPhp.content.includes("'rest_pre_dispatch'"));
   assert.ok(mainPhp.content.includes("'/wp/v2/block-renderer/formaforge/form'"));
   assert.ok(mainPhp.content.includes('WP_Block_Type_Registry::get_instance()'));
-  assert.ok(mainPhp.content.includes('array_intersect_key( $attrs, $allowed )'));
+  assert.ok(mainPhp.content.includes('array_key_exists( $key, $allowed )'));
+  assert.ok(mainPhp.content.includes('rest_sanitize_boolean'));
 
   const cachePhp = files.find((f) => f.path === 'formaforge/includes/class-ff-cache.php')!;
   assert.ok(cachePhp.content.includes('wp_cache_get'));
@@ -90,8 +91,15 @@ test('generates complete WordPress 6.8+ v1.13.3 plugin file set with Gutenberg S
   assert.ok(updaterPhp.content.includes('upgrader_pre_download'));
   assert.ok(updaterPhp.content.includes('upgrader_source_selection'));
   assert.ok(updaterPhp.content.includes('is_allowed_drive_url'));
+  assert.ok(updaterPhp.content.includes('is_allowed_github_url'));
   assert.ok(updaterPhp.content.includes('default_manifest_url'));
   assert.ok(updaterPhp.content.includes('normalize_drive_url'));
+  assert.ok(updaterPhp.content.includes('normalize_github_repo'));
+  assert.ok(updaterPhp.content.includes('sanitize_github_asset_name'));
+  assert.ok(updaterPhp.content.includes('fetch_github_manifest'));
+  assert.ok(updaterPhp.content.includes('download_github_package'));
+  assert.ok(updaterPhp.content.includes("'redirection' => 0"));
+  assert.ok(updaterPhp.content.includes('fallback_to_secondary'));
   assert.ok(updaterPhp.content.includes('{10,128}'));
   assert.ok(
     updaterPhp.content.includes(
@@ -102,10 +110,17 @@ test('generates complete WordPress 6.8+ v1.13.3 plugin file set with Gutenberg S
   assert.ok(updaterPhp.content.includes('auto_filled_default'));
   assert.ok(updaterPhp.content.includes("hash_file( 'sha256'"));
   assert.ok(updaterPhp.content.includes('hash_equals'));
+  assert.ok(updaterPhp.content.includes('FORMAFORGE_UPDATE_SOURCE'));
   assert.ok(updaterPhp.content.includes('FORMAFORGE_UPDATE_MANIFEST_URL'));
+  assert.ok(updaterPhp.content.includes('FORMAFORGE_GITHUB_REPO'));
+  assert.ok(updaterPhp.content.includes('FORMAFORGE_GITHUB_TOKEN'));
   assert.ok(updaterPhp.content.includes("current_user_can( 'update_plugins' )"));
 
   const restPhp = files.find((f) => f.path === 'formaforge/includes/class-ff-rest-api.php')!;
+  assert.ok(restPhp.content.includes('/forms/picker'));
+  assert.ok(restPhp.content.includes('can_edit_posts'));
+  assert.ok(restPhp.content.includes("current_user_can( 'edit_posts' )"));
+  assert.ok(restPhp.content.includes('list_forms_for_picker'));
   assert.ok(restPhp.content.includes('/forms/(?P<id>\\d+)'));
   assert.ok(restPhp.content.includes('/entries/export'));
   assert.ok(restPhp.content.includes('/import'));
@@ -116,7 +131,10 @@ test('generates complete WordPress 6.8+ v1.13.3 plugin file set with Gutenberg S
   assert.ok(restPhp.content.includes('/settings/mailer/test'));
   assert.ok(restPhp.content.includes('/settings/updater'));
   assert.ok(restPhp.content.includes('FF_Updater::normalize_drive_url'));
+  assert.ok(restPhp.content.includes('FF_Updater::normalize_github_repo'));
+  assert.ok(restPhp.content.includes('FF_Updater::sanitize_github_asset_name'));
   assert.ok(restPhp.content.includes("status['converted']"));
+  assert.ok(restPhp.content.includes("status['github_converted']"));
   assert.ok(restPhp.content.includes('/updater/check'));
   assert.ok(restPhp.content.includes('can_update_plugins'));
   assert.ok(restPhp.content.includes('/mail-logs'));
@@ -127,10 +145,13 @@ test('generates complete WordPress 6.8+ v1.13.3 plugin file set with Gutenberg S
   assert.ok(restPhp.content.includes('FF_Cache::invalidate_option'));
 
   const rendererPhp = files.find((f) => f.path === 'formaforge/includes/class-ff-renderer.php')!;
-  assert.ok(rendererPhp.content.includes("add_action( 'init', array( __CLASS__, 'register_assets' ) )"));
+  assert.ok(rendererPhp.content.includes("add_action( 'init', array( __CLASS__, 'register_assets' ), 5 )"));
   assert.ok(rendererPhp.content.includes("'strategy'  => 'defer'"));
   assert.ok(rendererPhp.content.includes('wp_resource_hints'));
   assert.ok(rendererPhp.content.includes('FF_Cache::get_form'));
+  assert.ok(rendererPhp.content.includes('self::$localized'));
+  assert.ok(rendererPhp.content.includes('self::$instance_seq++'));
+  assert.ok(rendererPhp.content.includes('data-ff-instance'));
   assert.ok(rendererPhp.content.includes('resolve_theme'));
   assert.ok(rendererPhp.content.includes('floating_inside'));
   assert.ok(rendererPhp.content.includes('floating_notch'));
@@ -153,6 +174,11 @@ test('generates complete WordPress 6.8+ v1.13.3 plugin file set with Gutenberg S
   assert.equal(blockJson.editorStyle, 'file:./editor.css');
   assert.equal(blockJson.style, 'formaforge-frontend');
   assert.deepEqual(blockJson.supports.align, ['wide', 'full']);
+  assert.equal(blockJson.supports.anchor, true);
+  assert.equal(blockJson.supports.customClassName, true);
+  assert.equal(blockJson.supports.reusable, true);
+  assert.deepEqual(blockJson.supports.spacing, { margin: true, padding: true });
+  assert.ok(blockJson.example && blockJson.example.attributes);
   assert.equal(blockJson.attributes.themeStyle.default, 'inherit');
   assert.equal(blockJson.attributes.accentColor.default, '');
   assert.equal(blockJson.attributes.borderRadius.default, -1);
@@ -162,11 +188,15 @@ test('generates complete WordPress 6.8+ v1.13.3 plugin file set with Gutenberg S
   const editorAssetPhp = files.find((f) => f.path === 'formaforge/blocks/form-block/editor.asset.php')!;
   assert.ok(editorAssetPhp.content.includes('wp-server-side-render'));
   assert.ok(editorAssetPhp.content.includes('wp-block-editor'));
-  assert.ok(editorAssetPhp.content.includes('1.13.3'));
+  assert.ok(editorAssetPhp.content.includes('1.13.5'));
 
   const editorJs = files.find((f) => f.path === 'formaforge/blocks/form-block/editor.js')!;
   assert.ok(editorJs.content.includes('serverSideRender'));
   assert.ok(editorJs.content.includes('skipBlockSupportAttributes: true'));
+  assert.ok(editorJs.content.includes("httpMethod: 'POST'"));
+  assert.ok(editorJs.content.includes('/v1/forms/picker'));
+  assert.ok(editorJs.content.includes('ErrorResponsePlaceholder'));
+  assert.ok(editorJs.content.includes('EmptyResponsePlaceholder'));
   assert.ok(editorJs.content.includes('BlockControls'));
   assert.ok(editorJs.content.includes('ColorPalette'));
   assert.ok(editorJs.content.includes('RangeControl'));
@@ -175,6 +205,8 @@ test('generates complete WordPress 6.8+ v1.13.3 plugin file set with Gutenberg S
 
   const editorCss = files.find((f) => f.path === 'formaforge/blocks/form-block/editor.css')!;
   assert.ok(editorCss.content.includes('pointer-events: none'));
+  assert.ok(editorCss.content.includes('.ff-block-editor-root'));
+  assert.ok(editorCss.content.includes('.ff-block-editor-fallback'));
 
   const renderPhp = files.find((f) => f.path === 'formaforge/blocks/form-block/render.php')!;
   assert.ok(renderPhp.content.includes('get_block_wrapper_attributes'));
@@ -187,9 +219,15 @@ test('generates complete WordPress 6.8+ v1.13.3 plugin file set with Gutenberg S
   assert.ok(frontendJs.content.includes('setupFloatingSelects'));
   assert.ok(frontendJs.content.includes('buildFormDomCache'));
   assert.ok(frontendJs.content.includes('ff-repeater-add'));
+  assert.ok(frontendJs.content.includes('MutationObserver'));
+  assert.ok(frontendJs.content.includes('window.FormaForge'));
   assert.ok(frontendJs.content.length < generateWpFrontendJs('formaforge').length);
 
   const frontendCss = files.find((f) => f.path === 'formaforge/assets/css/formaforge-frontend.css')!;
+  assert.ok(frontendCss.content.includes('.ff-block-wrap'));
+  assert.ok(frontendCss.content.includes('container-type:inline-size') || frontendCss.content.includes('container-type: inline-size'));
+  assert.ok(frontendCss.content.includes('@container ff-form'));
+  assert.ok(frontendCss.content.includes('input[type="checkbox"]'));
   assert.ok(frontendCss.content.includes('.ff-theme-dark'));
   assert.ok(frontendCss.content.includes('.ff-theme-editorial'));
   assert.ok(frontendCss.content.includes('.ff-theme-bold'));
@@ -263,6 +301,9 @@ test('generates complete WordPress 6.8+ v1.13.3 plugin file set with Gutenberg S
   assert.ok(adminJs.content.includes('/settings/updater'));
   assert.ok(adminJs.content.includes('/updater/check'));
   assert.ok(adminJs.content.includes('normalizeDriveUrl'));
+  assert.ok(adminJs.content.includes('normalizeGitHubRepo'));
+  assert.ok(adminJs.content.includes('fallback_to_secondary'));
+  assert.ok(adminJs.content.includes('github_repo'));
   assert.ok(adminJs.content.includes('{10,128}'));
   assert.ok(adminJs.content.includes('Restore Bundled URL'));
   assert.ok(recaptchaPhp.content.includes("'recaptcha'"));
@@ -277,7 +318,37 @@ test('generates complete WordPress 6.8+ v1.13.3 plugin file set with Gutenberg S
   assert.equal(parsedBundle.globalAntiSpam.blockDisposableEmails, true);
   assert.equal(parsedBundle.globalMailer.provider, 'mailgun');
   assert.equal(parsedBundle.globalUpdater.enabled, true);
+  assert.equal(parsedBundle.globalUpdater.source, 'google_drive');
+  assert.equal(parsedBundle.globalUpdater.fallbackToSecondary, true);
   assert.equal(parsedBundle.globalUpdater.verifySha256, true);
+});
+
+test('switches Update URI and embeds GitHub repository settings cleanly when GitHub Releases is primary', () => {
+  const ghConfig = {
+    ...DEFAULT_PLUGIN_CONFIG,
+    updater: {
+      ...DEFAULT_PLUGIN_CONFIG.updater,
+      source: 'github' as const,
+      fallbackToSecondary: true,
+      githubRepo: 'acme-web/formaforge-wp',
+      githubAssetName: 'formaforge.zip',
+      githubIncludePrereleases: true,
+    },
+  };
+  const files = generateWordPressPluginFiles(ghConfig, SEED_FORMS);
+  const mainPhp = files.find((f) => f.path === 'formaforge/formaforge.php')!;
+  assert.ok(mainPhp.content.includes('Update URI:        https://github.com/acme-web/formaforge-wp'));
+
+  const activatorPhp = files.find((f) => f.path === 'formaforge/includes/class-ff-activator.php')!;
+  assert.match(activatorPhp.content, /'source'\s*=>\s*'github'/);
+  assert.match(activatorPhp.content, /'github_repo'\s*=>\s*'acme-web\/formaforge-wp'/);
+  assert.match(activatorPhp.content, /'github_token'\s*=>\s*''/);
+
+  const bundledJson = files.find((f) => f.path === 'formaforge/data/bundled-forms.json')!;
+  const parsedBundle = JSON.parse(bundledJson.content);
+  assert.equal(parsedBundle.globalUpdater.source, 'github');
+  assert.equal(parsedBundle.globalUpdater.hasGithubRepo, true);
+  assert.equal('githubToken' in parsedBundle.globalUpdater, false);
 });
 
 test('escapes apostrophes and backslashes safely in generated PHP string literals', () => {

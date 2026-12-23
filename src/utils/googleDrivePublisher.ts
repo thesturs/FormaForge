@@ -2,6 +2,8 @@ import type { PluginBundleConfig, WordPressForm } from '../types/forms';
 
 export const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 export const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
+export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
+export const ARCHIVED_SUBFOLDER_NAME = 'Archived';
 
 export class DriveAuthExpiredError extends Error {
   constructor(
@@ -21,10 +23,17 @@ export interface DriveFileSummary {
   size?: string;
 }
 
+export interface SkippedArchiveMove {
+  file: DriveFileSummary;
+  reason: string;
+}
+
 export interface FolderInspectionResult {
   manifestFile: DriveFileSummary | null;
   latestZipFile: DriveFileSummary | null;
-  archiveFiles: DriveFileSummary[];
+  rootVersionedFiles: DriveFileSummary[];
+  archivedFolder: DriveFileSummary | null;
+  archivedFiles: DriveFileSummary[];
 }
 
 export interface UpdateManifestPayload {
@@ -50,7 +59,8 @@ export type PublishStepId =
   | 'reserve_manifest'
   | 'build_zip'
   | 'upload_zip'
-  | 'publish_manifest';
+  | 'publish_manifest'
+  | 'archive_old_versions';
 
 export interface PublishStepProgress {
   step: PublishStepId;
@@ -64,6 +74,9 @@ export interface PublishReleaseResult {
   latestZipName: string;
   archiveZipFileId?: string;
   archiveZipName?: string;
+  archivedFolderId?: string;
+  movedToArchive: DriveFileSummary[];
+  skippedArchiveMoves: SkippedArchiveMove[];
   sha256: string;
   zipBytes: number;
   publishedAt: string;
@@ -210,6 +223,42 @@ export function getReleaseFileNames(slug: string, version: string): {
   };
 }
 
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function isVersionedPluginZip(fileName: string, slug: string): boolean {
+  const safeSlug = sanitizePluginSlug(slug);
+  const pattern = new RegExp(
+    `^${escapeRegExp(safeSlug)}-v?\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?\\.zip$`,
+    'i'
+  );
+  return pattern.test(fileName.trim());
+}
+
+export function getOlderVersionedZipsToArchive(
+  rootFiles: DriveFileSummary[],
+  slug: string,
+  currentVersion: string
+): DriveFileSummary[] {
+  const safeSlug = sanitizePluginSlug(slug);
+  const cleanVer = currentVersion.trim();
+  const currentNames = new Set(
+    cleanVer
+      ? [
+          `${safeSlug}-v${cleanVer}.zip`.toLowerCase(),
+          `${safeSlug}-${cleanVer}.zip`.toLowerCase(),
+        ]
+      : []
+  );
+
+  return rootFiles.filter((file) => {
+    if (file.mimeType === DRIVE_FOLDER_MIME) return false;
+    if (!isVersionedPluginZip(file.name, safeSlug)) return false;
+    return !currentNames.has(file.name.trim().toLowerCase());
+  });
+}
+
 export function buildUpdateManifest(params: {
   config: PluginBundleConfig;
   downloadUrl: string;
@@ -347,37 +396,189 @@ export async function inspectDriveReleaseFolder(
   );
   const list = data.files ?? [];
 
-  const manifestFile = list.find((f) => f.name === manifestName) ?? null;
-  const latestZipFile = list.find((f) => f.name === latestZipName) ?? null;
-  const archivePrefix = `${safeSlug}-v`;
-  const archiveFiles = list.filter(
-    (f) => f.name.startsWith(archivePrefix) && f.name.endsWith('.zip')
+  const manifestFile =
+    list.find((f) => f.mimeType !== DRIVE_FOLDER_MIME && f.name === manifestName) ??
+    null;
+  const latestZipFile =
+    list.find((f) => f.mimeType !== DRIVE_FOLDER_MIME && f.name === latestZipName) ??
+    null;
+  const rootVersionedFiles = list.filter(
+    (f) => f.mimeType !== DRIVE_FOLDER_MIME && isVersionedPluginZip(f.name, safeSlug)
   );
+  const archivedFolder =
+    list.find(
+      (f) => f.mimeType === DRIVE_FOLDER_MIME && f.name === ARCHIVED_SUBFOLDER_NAME
+    ) ?? null;
+
+  let archivedFiles: DriveFileSummary[] = [];
+  if (archivedFolder) {
+    const archiveParams = new URLSearchParams({
+      q: `'${escapeDriveQueryLiteral(archivedFolder.id)}' in parents and trashed = false`,
+      fields: 'files(id,name,mimeType,modifiedTime,webViewLink,size)',
+      orderBy: 'modifiedTime desc',
+      pageSize: '100',
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true',
+    });
+    const archivedData = await driveFetchJson<{ files?: DriveFileSummary[] }>(
+      `${DRIVE_API_BASE}/files?${archiveParams.toString()}`,
+      accessToken
+    );
+    archivedFiles = (archivedData.files ?? []).filter(
+      (f) =>
+        f.mimeType !== DRIVE_FOLDER_MIME && f.name.toLowerCase().endsWith('.zip')
+    );
+  }
 
   return {
     manifestFile,
     latestZipFile,
-    archiveFiles,
+    rootVersionedFiles,
+    archivedFolder,
+    archivedFiles,
   };
 }
 
 export async function createDriveReleaseFolder(
   accessToken: string,
-  folderName: string
+  folderName: string,
+  parentFolderId?: string
 ): Promise<DriveFileSummary> {
   const cleanName = folderName.trim() || 'FormaForge WordPress Releases';
+  const payload: Record<string, unknown> = {
+    name: cleanName,
+    mimeType: DRIVE_FOLDER_MIME,
+  };
+  if (parentFolderId?.trim()) {
+    payload.parents = [parentFolderId.trim()];
+  }
   return driveFetchJson<DriveFileSummary>(
-    `${DRIVE_API_BASE}/files?fields=id,name,mimeType,webViewLink`,
+    `${DRIVE_API_BASE}/files?fields=id,name,mimeType,webViewLink&supportsAllDrives=true`,
     accessToken,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: cleanName,
-        mimeType: 'application/vnd.google-apps.folder',
-      }),
+      body: JSON.stringify(payload),
     }
   );
+}
+
+export async function findOrCreateArchivedSubfolder(
+  accessToken: string,
+  parentFolderId: string,
+  existingArchivedFolder?: DriveFileSummary | null
+): Promise<DriveFileSummary> {
+  if (existingArchivedFolder?.id) {
+    return existingArchivedFolder;
+  }
+
+  const q =
+    `'${escapeDriveQueryLiteral(parentFolderId)}' in parents ` +
+    `and name = '${escapeDriveQueryLiteral(ARCHIVED_SUBFOLDER_NAME)}' ` +
+    `and mimeType = '${DRIVE_FOLDER_MIME}' ` +
+    `and trashed = false`;
+  const params = new URLSearchParams({
+    q,
+    fields: 'files(id,name,mimeType,webViewLink)',
+    pageSize: '5',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+  });
+
+  const existing = await driveFetchJson<{ files?: DriveFileSummary[] }>(
+    `${DRIVE_API_BASE}/files?${params.toString()}`,
+    accessToken
+  );
+  if (existing.files && existing.files[0]) {
+    return existing.files[0];
+  }
+
+  return createDriveReleaseFolder(
+    accessToken,
+    ARCHIVED_SUBFOLDER_NAME,
+    parentFolderId
+  );
+}
+
+export async function moveDriveFileToFolder(
+  accessToken: string,
+  fileId: string,
+  fromParentId: string,
+  toParentId: string
+): Promise<DriveFileSummary> {
+  const params = new URLSearchParams({
+    addParents: toParentId,
+    removeParents: fromParentId,
+    fields: 'id,name,mimeType,modifiedTime,webViewLink,size',
+    supportsAllDrives: 'true',
+  });
+  return driveFetchJson<DriveFileSummary>(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params.toString()}`,
+    accessToken,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    }
+  );
+}
+
+export async function archiveOlderPluginVersions(params: {
+  accessToken: string;
+  rootFolderId: string;
+  filesToMove: DriveFileSummary[];
+  existingArchivedFolder?: DriveFileSummary | null;
+}): Promise<{
+  archivedFolder: DriveFileSummary | null;
+  movedFiles: DriveFileSummary[];
+  skippedFiles: SkippedArchiveMove[];
+}> {
+  const { accessToken, rootFolderId, filesToMove, existingArchivedFolder } = params;
+  if (filesToMove.length === 0) {
+    return {
+      archivedFolder: existingArchivedFolder ?? null,
+      movedFiles: [],
+      skippedFiles: [],
+    };
+  }
+
+  const archivedFolder = await findOrCreateArchivedSubfolder(
+    accessToken,
+    rootFolderId,
+    existingArchivedFolder
+  );
+
+  const movedFiles: DriveFileSummary[] = [];
+  const skippedFiles: SkippedArchiveMove[] = [];
+
+  for (const file of filesToMove) {
+    try {
+      const moved = await moveDriveFileToFolder(
+        accessToken,
+        file.id,
+        rootFolderId,
+        archivedFolder.id
+      );
+      movedFiles.push(moved);
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        throw err;
+      }
+      skippedFiles.push({
+        file,
+        reason:
+          err instanceof Error
+            ? err.message
+            : 'Insufficient Google Drive permission to move this file.',
+      });
+    }
+  }
+
+  return {
+    archivedFolder,
+    movedFiles,
+    skippedFiles,
+  };
 }
 
 async function ensurePublicReadPermission(
@@ -549,6 +750,8 @@ export async function publishPluginReleaseToDrive(params: {
 
   let manifestFileId = config.updater.manifestFileId.trim();
   let latestZipFileId = config.updater.latestZipFileId.trim();
+  let existingRootVersionedFiles: DriveFileSummary[] = [];
+  let existingArchivedFolder: DriveFileSummary | null = null;
 
   try {
     const existing = await inspectDriveReleaseFolder(accessToken, folderId, safeSlug);
@@ -558,6 +761,8 @@ export async function publishPluginReleaseToDrive(params: {
     if (!latestZipFileId && existing.latestZipFile) {
       latestZipFileId = existing.latestZipFile.id;
     }
+    existingRootVersionedFiles = existing.rootVersionedFiles;
+    existingArchivedFolder = existing.archivedFolder;
   } catch (err) {
     if (err instanceof DriveAuthExpiredError) throw err;
   }
@@ -630,8 +835,12 @@ export async function publishPluginReleaseToDrive(params: {
 
   let archiveZipFileId: string | undefined;
   if (config.updater.keepVersionedArchives) {
+    const existingSameVersion = existingRootVersionedFiles.find(
+      (f) => f.name.trim().toLowerCase() === archiveZipName.toLowerCase()
+    );
     const uploadedArchive = await uploadOrUpdateDriveFile({
       accessToken,
+      existingFileId: existingSameVersion?.id,
       folderId,
       fileName: archiveZipName,
       mimeType: 'application/zip',
@@ -667,6 +876,27 @@ export async function publishPluginReleaseToDrive(params: {
   manifestFileId = updatedManifest.id;
   await ensurePublicReadPermission(accessToken, manifestFileId);
 
+  // Step 5: Automatically move older versioned plugin ZIPs from root folder into Archived subfolder
+  const filesToArchive = getOlderVersionedZipsToArchive(
+    existingRootVersionedFiles,
+    safeSlug,
+    config.pluginVersion
+  );
+  onProgress?.({
+    step: 'archive_old_versions',
+    label:
+      filesToArchive.length > 0
+        ? `Moving ${filesToArchive.length} older versioned ZIP(s) into ${ARCHIVED_SUBFOLDER_NAME}...`
+        : `Checking for older plugin versions to archive...`,
+  });
+
+  const archiveOutcome = await archiveOlderPluginVersions({
+    accessToken,
+    rootFolderId: folderId,
+    filesToMove: filesToArchive,
+    existingArchivedFolder,
+  });
+
   const finalManifestUrl = buildDriveManifestUrl(manifestFileId);
 
   const updatedConfig: PluginBundleConfig = {
@@ -691,6 +921,9 @@ export async function publishPluginReleaseToDrive(params: {
     latestZipName,
     archiveZipFileId,
     archiveZipName: config.updater.keepVersionedArchives ? archiveZipName : undefined,
+    archivedFolderId: archiveOutcome.archivedFolder?.id,
+    movedToArchive: archiveOutcome.movedFiles,
+    skippedArchiveMoves: archiveOutcome.skippedFiles,
     sha256,
     zipBytes,
     publishedAt,

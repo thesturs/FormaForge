@@ -40,6 +40,7 @@ import {
   supportsFloatingLabel,
 } from '../utils/formThemes';
 import { normalizeDriveManifestUrl } from '../utils/googleDrivePublisher';
+import { normalizeGitHubRepo } from '../utils/githubReleasePublisher';
 
 type WpAdminScreen =
   | 'forms'
@@ -178,17 +179,48 @@ export function WpAdminPreview({
   );
   const [testEmailNotice, setTestEmailNotice] = useState<string | null>(null);
   const [updateCheckNotice, setUpdateCheckNotice] = useState<string | null>(null);
+  const [previewUpdateSource, setPreviewUpdateSource] = useState<'google_drive' | 'github'>(
+    config.updater?.source === 'github' ? 'github' : 'google_drive'
+  );
+  const [previewFallback, setPreviewFallback] = useState<boolean>(
+    config.updater?.fallbackToSecondary !== false
+  );
   const [previewManifestUrl, setPreviewManifestUrl] = useState<string>(
     config.updater?.manifestUrl || ''
   );
   const [previewManifestNotice, setPreviewManifestNotice] = useState<string | null>(null);
   const [previewManifestError, setPreviewManifestError] = useState<string | null>(null);
+  const [previewGithubRepo, setPreviewGithubRepo] = useState<string>(
+    config.updater?.githubRepo || ''
+  );
+  const [previewGithubAsset, setPreviewGithubAsset] = useState<string>(
+    config.updater?.githubAssetName || ''
+  );
+  const [previewGithubPrereleases, setPreviewGithubPrereleases] = useState<boolean>(
+    Boolean(config.updater?.githubIncludePrereleases)
+  );
+  const [previewGithubNotice, setPreviewGithubNotice] = useState<string | null>(null);
+  const [previewGithubError, setPreviewGithubError] = useState<string | null>(null);
 
   useEffect(() => {
+    setPreviewUpdateSource(config.updater?.source === 'github' ? 'github' : 'google_drive');
+    setPreviewFallback(config.updater?.fallbackToSecondary !== false);
     setPreviewManifestUrl(config.updater?.manifestUrl || '');
     setPreviewManifestNotice(null);
     setPreviewManifestError(null);
-  }, [config.updater?.manifestUrl]);
+    setPreviewGithubRepo(config.updater?.githubRepo || '');
+    setPreviewGithubAsset(config.updater?.githubAssetName || '');
+    setPreviewGithubPrereleases(Boolean(config.updater?.githubIncludePrereleases));
+    setPreviewGithubNotice(null);
+    setPreviewGithubError(null);
+  }, [
+    config.updater?.source,
+    config.updater?.fallbackToSecondary,
+    config.updater?.manifestUrl,
+    config.updater?.githubRepo,
+    config.updater?.githubAssetName,
+    config.updater?.githubIncludePrereleases,
+  ]);
 
   // Interactive Gutenberg Block API v3 Preview State
   const [blockFormId, setBlockFormId] = useState<string>(forms[0]?.id ?? '');
@@ -200,6 +232,9 @@ export function WpAdminPreview({
   const [blockSurface, setBlockSurface] = useState<string>('');
   const [blockRadius, setBlockRadius] = useState<number | null>(null);
   const [blockPadding, setBlockPadding] = useState<number | null>(null);
+  const [blockMarginY, setBlockMarginY] = useState<number | null>(null);
+  const [blockAnchor, setBlockAnchor] = useState<string>('');
+  const [blockClassName, setBlockClassName] = useState<string>('');
   const [blockAlign, setBlockAlign] = useState<'default' | 'wide' | 'full'>('default');
   const [blockViewport, setBlockViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [blockCopied, setBlockCopied] = useState<boolean>(false);
@@ -300,8 +335,28 @@ export function WpAdminPreview({
       ? 'https://yoursite.example/wp-admin/post.php?post=42&action=edit'
       : `https://yoursite.example/wp-admin/admin.php?page=${safeSlug}${activeMenu.pageSlugSuffix}`;
 
+  const sanitizedBlockAnchor = useMemo(
+    () =>
+      blockAnchor
+        .trim()
+        .replace(/[^a-zA-Z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, ''),
+    [blockAnchor]
+  );
+
+  const sanitizedBlockClassName = useMemo(
+    () =>
+      blockClassName
+        .trim()
+        .split(/\s+/)
+        .map((cls) => cls.replace(/[^a-zA-Z0-9_-]/g, ''))
+        .filter(Boolean)
+        .join(' '),
+    [blockClassName]
+  );
+
   const blockMarkup = useMemo(() => {
-    const attrs: Record<string, string | number | boolean> = {};
+    const attrs: Record<string, unknown> = {};
     if (blockForm) attrs.formId = blockForm.numericId;
     if (!blockShowTitle) attrs.showTitle = false;
     if (!blockShowDescription) attrs.showDescription = false;
@@ -312,6 +367,18 @@ export function WpAdminPreview({
     if (blockRadius !== null) attrs.borderRadius = blockRadius;
     if (blockPadding !== null) attrs.containerPadding = blockPadding;
     if (blockAlign !== 'default') attrs.align = blockAlign;
+    if (blockMarginY !== null) {
+      attrs.style = {
+        spacing: {
+          margin: {
+            top: `${blockMarginY}px`,
+            bottom: `${blockMarginY}px`,
+          },
+        },
+      };
+    }
+    if (sanitizedBlockAnchor) attrs.anchor = sanitizedBlockAnchor;
+    if (sanitizedBlockClassName) attrs.className = sanitizedBlockClassName;
     const json = Object.keys(attrs).length > 0 ? ` ${JSON.stringify(attrs)}` : '';
     return `<!-- wp:${safeSlug}/form${json} /-->`;
   }, [
@@ -326,6 +393,9 @@ export function WpAdminPreview({
     blockRadius,
     blockPadding,
     blockAlign,
+    blockMarginY,
+    sanitizedBlockAnchor,
+    sanitizedBlockClassName,
   ]);
 
   const handleCopyBlockMarkup = () => {
@@ -344,6 +414,9 @@ export function WpAdminPreview({
     setBlockSurface('');
     setBlockRadius(null);
     setBlockPadding(null);
+    setBlockMarginY(null);
+    setBlockAnchor('');
+    setBlockClassName('');
     setBlockAlign('default');
   };
 
@@ -393,15 +466,57 @@ export function WpAdminPreview({
     }
   };
 
+  const handleApplyPreviewGithubRepo = (rawValue: string) => {
+    const res = normalizeGitHubRepo(rawValue);
+    if (!res.ok) {
+      setPreviewGithubError(res.error || 'Enter a valid GitHub repository (owner/repo).');
+      setPreviewGithubNotice(null);
+      return;
+    }
+    setPreviewGithubError(null);
+    setPreviewGithubRepo(res.repo);
+    if (res.converted) {
+      setPreviewGithubNotice(`Normalized GitHub repository URL to ${res.repo}.`);
+    } else if (!res.repo) {
+      setPreviewGithubNotice(null);
+    }
+  };
+
   const handleSimulatedUpdateCheck = () => {
     const effectiveManifest = previewManifestUrl.trim();
     const hasManifest = Boolean(effectiveManifest) && !previewManifestError;
+    const effectiveRepo = previewGithubRepo.trim();
+    const hasRepo = Boolean(effectiveRepo) && !previewGithubError;
     const version = config.updater?.lastPublishedVersion || config.pluginVersion;
-    setUpdateCheckNotice(
-      hasManifest
-        ? `Preview check: POST /wp-json/${safeSlug}/v1/updater/check clears the 6-hour site transient, fetches your Google Drive manifest, validates HTTPS + SHA-256, and reports latest release v${version} to WordPress Plugins.`
-        : `No valid Google Drive manifest URL is configured yet. Publish from Studio's Drive & Updates tab or paste a Google Drive share link above.`
-    );
+
+    const primaryReady = previewUpdateSource === 'github' ? hasRepo : hasManifest;
+    const secondaryReady = previewUpdateSource === 'github' ? hasManifest : hasRepo;
+    const primaryLabel =
+      previewUpdateSource === 'github'
+        ? `GitHub Releases (${effectiveRepo})`
+        : 'Google Drive Manifest';
+    const secondaryLabel =
+      previewUpdateSource === 'github'
+        ? 'Google Drive Manifest'
+        : `GitHub Releases (${effectiveRepo})`;
+
+    if (primaryReady) {
+      const failoverText =
+        previewFallback && secondaryReady
+          ? ` Automatic fallback to ${secondaryLabel} is armed if the primary feed fails.`
+          : '';
+      setUpdateCheckNotice(
+        `Preview check: POST /wp-json/${safeSlug}/v1/updater/check clears the 6-hour site transient, queries ${primaryLabel}, validates HTTPS + SHA-256, and reports latest release v${version} to WordPress Plugins.${failoverText}`
+      );
+    } else if (previewFallback && secondaryReady) {
+      setUpdateCheckNotice(
+        `Preview check: Primary source is not configured yet, so WordPress fails over automatically to ${secondaryLabel}, validates HTTPS + SHA-256, and reports latest release v${version}.`
+      );
+    } else {
+      setUpdateCheckNotice(
+        `No valid Google Drive manifest URL or GitHub repository is configured yet. Configure either source in Studio's Releases & Updates tab or paste a Drive share link / GitHub repository above.`
+      );
+    }
   };
 
   return (
@@ -1511,6 +1626,9 @@ export function WpAdminPreview({
                       </span>
                       <span className="font-mono tabular-nums">
                         align:{blockAlign} · theme:{blockTheme === 'inherit' ? `inherit (${resolvedBlockTheme.preset})` : blockTheme} · labels:{resolvedBlockTheme.labelStyle} · {resolvedBlockTheme.borderRadius}px / {effectiveBlockPadding}px
+                        {blockMarginY !== null ? ` · margin:${blockMarginY}px` : ''}
+                        {sanitizedBlockAnchor ? ` · #${sanitizedBlockAnchor}` : ''}
+                        {sanitizedBlockClassName ? ` · .${sanitizedBlockClassName.split(' ').join('.')}` : ''}
                       </span>
                     </div>
 
@@ -1526,6 +1644,14 @@ export function WpAdminPreview({
                                 ? 'max-w-[760px]'
                                 : 'max-w-[640px]'
                       }`}
+                      style={
+                        blockMarginY !== null
+                          ? {
+                              marginTop: `${blockMarginY}px`,
+                              marginBottom: `${blockMarginY}px`,
+                            }
+                          : undefined
+                      }
                     >
                       {!blockForm ? (
                         <div className="rounded border border-dashed border-[#8c8f94] bg-white p-6 text-center text-xs text-[#50575e]">
@@ -2165,20 +2291,88 @@ export function WpAdminPreview({
                       />
                     </div>
                   </div>
+
+                  {/* Panel 3: Native WordPress Spacing & Advanced Supports */}
+                  <div className="p-3.5 space-y-3">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-[#50575e]">
+                      Spacing &amp; Advanced
+                    </p>
+
+                    <div>
+                      <div className="flex items-center justify-between text-xs">
+                        <label htmlFor="wp-block-margin-y" className="font-medium text-[#1d2327]">
+                          Block Margin (Top &amp; Bottom)
+                        </label>
+                        <span className="font-mono text-[11px] text-[#50575e] tabular-nums">
+                          {blockMarginY !== null ? `${blockMarginY}px` : 'theme default'}
+                        </span>
+                      </div>
+                      <input
+                        id="wp-block-margin-y"
+                        type="range"
+                        min={0}
+                        max={64}
+                        step={4}
+                        value={blockMarginY ?? 0}
+                        onChange={(e) => setBlockMarginY(Number(e.target.value))}
+                        className="mt-1 w-full accent-[#2271b1]"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="wp-block-anchor"
+                        className="block text-xs font-medium text-[#1d2327]"
+                      >
+                        HTML Anchor
+                      </label>
+                      <input
+                        id="wp-block-anchor"
+                        type="text"
+                        value={blockAnchor}
+                        onChange={(e) => setBlockAnchor(e.target.value)}
+                        placeholder="contact-form"
+                        className="mt-1 min-h-[36px] w-full rounded border border-[#8c8f94] bg-white px-2.5 py-1 font-mono text-xs text-[#1d2327] placeholder:text-[#8c8f94]"
+                      />
+                      <p className="mt-1 text-[11px] text-[#50575e]">
+                        Outputs <code className="font-mono">id=&quot;{sanitizedBlockAnchor || 'anchor'}&quot;</code> on the block wrapper for jump links.
+                      </p>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="wp-block-class-name"
+                        className="block text-xs font-medium text-[#1d2327]"
+                      >
+                        Additional CSS Class(es)
+                      </label>
+                      <input
+                        id="wp-block-class-name"
+                        type="text"
+                        value={blockClassName}
+                        onChange={(e) => setBlockClassName(e.target.value)}
+                        placeholder="hero-form-card"
+                        className="mt-1 min-h-[36px] w-full rounded border border-[#8c8f94] bg-white px-2.5 py-1 font-mono text-xs text-[#1d2327] placeholder:text-[#8c8f94]"
+                      />
+                      <p className="mt-1 text-[11px] text-[#50575e]">
+                        Separate multiple CSS classes with spaces; applied via <code className="font-mono">get_block_wrapper_attributes()</code>.
+                      </p>
+                    </div>
+                  </div>
                 </aside>
               </div>
             </div>
           )}
-          {/* SCREEN 7: GOOGLE DRIVE UPDATES & AUTO-UPDATER */}
+          {/* SCREEN 7: RELEASES & AUTO-UPDATER (GOOGLE DRIVE + GITHUB) */}
           {screen === 'updates' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="font-display text-base font-semibold text-[#1d2327]">
-                    {config.pluginName} &mdash; Updates &amp; Google Drive Feed
+                    {config.pluginName} &mdash; Updates (Google Drive &amp; GitHub Releases)
                   </h3>
                   <p className="text-xs text-[#50575e]">
-                    Native WordPress {config.testedUpTo} updater powered by{' '}
+                    Native WordPress {config.testedUpTo} dual-source updater powered by{' '}
                     <code className="font-mono">class-ff-updater.php</code> and{' '}
                     <code className="font-mono">POST /wp-json/{safeSlug}/v1/updater/check</code>.
                   </p>
@@ -2188,14 +2382,15 @@ export function WpAdminPreview({
                 </span>
               </div>
 
-              <div className="rounded border border-[#c3c4c7] bg-white p-4 space-y-3.5 text-xs">
+              <div className="rounded border border-[#c3c4c7] bg-white p-4 space-y-4 text-xs">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
                     <span className="block text-[11px] font-medium text-[#50575e]">
-                      Automatic Update Checks
+                      Primary Source &amp; Failover
                     </span>
                     <span className="mt-1 block font-semibold text-[#1d2327]">
-                      {config.updater?.enabled !== false ? 'Enabled (6-hour cache)' : 'Disabled'}
+                      {previewUpdateSource === 'github' ? 'GitHub Releases' : 'Google Drive'}
+                      {previewFallback ? ' + Fallback' : ' only'}
                     </span>
                   </div>
                   <div className="rounded border border-[#dcdcde] bg-[#f6f7f7] p-3">
@@ -2218,6 +2413,40 @@ export function WpAdminPreview({
                   </div>
                 </div>
 
+                {/* Primary Source & Automatic Fallback */}
+                <div className="grid grid-cols-1 gap-3 rounded border border-[#dcdcde] bg-[#f6f7f7] p-3 sm:grid-cols-2 sm:items-end">
+                  <div>
+                    <label
+                      htmlFor="wp-preview-update-source"
+                      className="block font-semibold text-[#1d2327]"
+                    >
+                      Primary Update Source
+                    </label>
+                    <select
+                      id="wp-preview-update-source"
+                      value={previewUpdateSource}
+                      onChange={(e) =>
+                        setPreviewUpdateSource(
+                          e.target.value === 'github' ? 'github' : 'google_drive'
+                        )
+                      }
+                      className="mt-1 min-h-[36px] w-full rounded border border-[#8c8f94] bg-white px-2.5 py-1.5 text-xs text-[#1d2327]"
+                    >
+                      <option value="google_drive">Google Drive Manifest</option>
+                      <option value="github">GitHub Releases</option>
+                    </select>
+                  </div>
+                  <label className="flex min-h-[36px] items-center gap-2 text-[#1d2327] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={previewFallback}
+                      onChange={(e) => setPreviewFallback(e.target.checked)}
+                    />
+                    <span>Automatic fallback to secondary source on error</span>
+                  </label>
+                </div>
+
+                {/* Google Drive Feed Config */}
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label
@@ -2303,9 +2532,105 @@ export function WpAdminPreview({
                     </p>
                   )}
                   <p className="text-[11px] text-[#50575e]">
-                    Paste any standard Google Drive share link to auto-convert it to a direct download HTTPS feed, or lock it per server via{' '}
+                    Auto-converts Drive share links or locks via{' '}
                     <code className="font-mono">
-                      define(&apos;{safeSlug.replace(/-/g, '_').toUpperCase()}_UPDATE_MANIFEST_URL&apos;, &apos;...&apos;);
+                      {safeSlug.replace(/-/g, '_').toUpperCase()}_UPDATE_MANIFEST_URL
+                    </code>
+                    .
+                  </p>
+                </div>
+
+                {/* GitHub Releases Feed Config */}
+                <div className="space-y-2 border-t border-[#dcdcde] pt-3">
+                  <label
+                    htmlFor="wp-preview-github-repo"
+                    className="block font-semibold text-[#1d2327]"
+                  >
+                    GitHub Repository (<code className="font-mono">owner/repo</code> or URL)
+                  </label>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <input
+                      id="wp-preview-github-repo"
+                      type="text"
+                      value={previewGithubRepo}
+                      onChange={(e) => {
+                        setPreviewGithubRepo(e.target.value);
+                        setPreviewGithubError(null);
+                        setPreviewGithubNotice(null);
+                      }}
+                      onBlur={() => handleApplyPreviewGithubRepo(previewGithubRepo)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleApplyPreviewGithubRepo(previewGithubRepo);
+                        }
+                      }}
+                      aria-invalid={Boolean(previewGithubError)}
+                      placeholder="owner/formaforge-wordpress"
+                      className={`min-h-[36px] flex-1 rounded border px-3 py-1.5 font-mono text-[11px] ${
+                        previewGithubError
+                          ? 'border-[#d63638] bg-[#fcf0f1] text-[#8a2424]'
+                          : 'border-[#8c8f94] bg-white text-[#1d2327]'
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleApplyPreviewGithubRepo(previewGithubRepo)}
+                      className="min-h-[36px] shrink-0 rounded border border-[#2271b1] bg-[#f6f7f7] px-3 py-1.5 text-xs font-medium text-[#2271b1] hover:bg-[#f0f6fc] whitespace-nowrap"
+                    >
+                      Validate Repo
+                    </button>
+                  </div>
+                  {previewGithubNotice && (
+                    <p
+                      role="status"
+                      className="flex items-center gap-1.5 text-[11px] text-[#007017]"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{previewGithubNotice}</span>
+                    </p>
+                  )}
+                  {previewGithubError && (
+                    <p
+                      role="alert"
+                      className="flex items-start gap-1.5 text-[11px] text-[#d63638]"
+                    >
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{previewGithubError}</span>
+                    </p>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end pt-1">
+                    <div>
+                      <label
+                        htmlFor="wp-preview-github-asset"
+                        className="block text-[11px] font-medium text-[#50575e]"
+                      >
+                        ZIP Asset Filename (optional)
+                      </label>
+                      <input
+                        id="wp-preview-github-asset"
+                        type="text"
+                        value={previewGithubAsset}
+                        onChange={(e) => setPreviewGithubAsset(e.target.value)}
+                        placeholder={`${safeSlug}.zip`}
+                        className="mt-1 min-h-[34px] w-full rounded border border-[#8c8f94] bg-white px-2.5 py-1 font-mono text-[11px] text-[#1d2327]"
+                      />
+                    </div>
+                    <label className="flex min-h-[34px] items-center gap-2 text-[#1d2327] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={previewGithubPrereleases}
+                        onChange={(e) => setPreviewGithubPrereleases(e.target.checked)}
+                      />
+                      <span>Include GitHub pre-releases</span>
+                    </label>
+                  </div>
+
+                  <p className="text-[11px] text-[#50575e]">
+                    Public repos require no token. For private repos, enter a masked read-only token in wp-admin or define{' '}
+                    <code className="font-mono">
+                      {safeSlug.replace(/-/g, '_').toUpperCase()}_GITHUB_TOKEN
                     </code>{' '}
                     in <code className="font-mono">wp-config.php</code>.
                   </p>
@@ -2337,14 +2662,14 @@ export function WpAdminPreview({
 
               <div className="rounded border border-[#c3c4c7] bg-white p-4 text-xs text-[#50575e] space-y-1.5">
                 <p className="font-semibold text-[#1d2327]">
-                  How WordPress Auto-Updates Work
+                  How Dual-Source WordPress Auto-Updates Work
                 </p>
                 <p>
                   1. Open <strong>Plugins &rarr; Installed Plugins</strong> in WordPress and click{' '}
                   <strong>Enable auto-updates</strong> next to {config.pluginName}.
                 </p>
                 <p>
-                  2. When you publish a higher version from Studio&apos;s <strong>Drive &amp; Updates</strong> tab, WordPress detects the new manifest version, verifies the ZIP&apos;s SHA-256 digest before extracting, normalizes the plugin folder name, and updates in place.
+                  2. Publish new releases from Studio&apos;s <strong>Releases &amp; Updates</strong> tab to Google Drive, GitHub Releases, or both. WordPress queries your primary source first, automatically fails over to your secondary source if enabled, verifies SHA-256 integrity, and upgrades in place.
                 </p>
               </div>
             </div>
@@ -2425,10 +2750,10 @@ export function WpParityMatrix({ config }: WpParityMatrixProps) {
       wpEndpoint: 'class-ff-cache.php (wp_cache_*), composite SQL indexes, deferred minified JS/CSS & preconnect hints',
     },
     {
-      capability: 'Google Drive Releases & Native Auto-Updater',
-      studioSurface: 'Google Sign-In, native Drive Folder Picker, Auto-Managed manifest & auto-enable, Initialize Link modal, collapsible Manual Override & share-link auto-conversion',
+      capability: 'Google Drive & GitHub Releases Auto-Updater',
+      studioSurface: 'Primary source + automatic failover, Google Drive Folder Picker & Archived subfolder, GitHub Releases checker (public/private), release bundle download & direct publish',
       wpAdminMenu: `Updates (page=${safeSlug}-updates) + Plugins Auto-Updates`,
-      wpEndpoint: `class-ff-updater.php (Update URI, no_update, strict Drive URL normalizer, SHA-256) + /${safeSlug}/v1/updater/check`,
+      wpEndpoint: `class-ff-updater.php (Update URI, no_update, Drive + GitHub API, two-step private downloads, SHA-256) + /${safeSlug}/v1/updater/check`,
     },
   ];
 

@@ -37,7 +37,7 @@ const NAV_ITEMS: Array<{
   { id: 'import', label: 'Import / Export', icon: ArrowLeftRight },
   { id: 'entries', label: 'Entries Ledger', icon: Inbox },
   { id: 'plugin', label: 'WP Plugin Bundle', icon: FileCode2 },
-  { id: 'drive', label: 'Drive & Updates', icon: CloudUpload },
+  { id: 'drive', label: 'Releases & Updates', icon: CloudUpload },
 ];
 
 export const Sidebar = memo(function Sidebar({
